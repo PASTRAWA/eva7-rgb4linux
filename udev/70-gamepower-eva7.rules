@@ -1,0 +1,5 @@
+# GamePower EVA 7 RGB Mechanical Keyboard (China Resource Semico 1a2c:2002 / 1a2c:7fff)
+# Priority 70 runs BEFORE 73-seat-late.rules so TAG+="uaccess" applies properly.
+# MODE="0666" also ensures access across all local sessions without root.
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1a2c", ATTRS{idProduct}=="2002", MODE="0666", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1a2c", ATTRS{idProduct}=="7fff", MODE="0666", TAG+="uaccess"

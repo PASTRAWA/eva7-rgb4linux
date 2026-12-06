@@ -1,0 +1,117 @@
+# GamePower EVA 7 — Linux Custom RGB Driver (`eva7-rgb4linux`)
+
+Native Linux userspace RGB driver, custom color-combination engine, real-time animation streamer, and dark-mode GTK3 GUI for the **GamePower EVA 7** mechanical keyboard (`USB VID:PID 1a2c:2002`).
+
+> **Türkçe özet:** GamePower EVA 7 klavye için tersine mühendislik ile geliştirilmiş, **%100 yerli Linux RGB sürücüsü**. Windows sürücüsü veya Wine gerekmeden; **17 hazır çoklu renk kombinasyonu**, **özel gradyanlar**, **klavye hafızasına kalıcı tuş bazlı (per-key) boyama**, **10 canlı özel animasyon** ve **GTK3 grafik arayüz** sunar.
+
+---
+
+## Features / Özellikler
+
+- **Zero external Python dependencies** for the core driver & CLI — talks directly to Linux `/dev/hidraw*` (`MI_02` + `MI_03`).
+- **17 Built-in Multi-Color Presets** (`cyberpunk`, `vaporwave`, `sunset`, `aurora`, `ice-fire`, `gamer-fps`, `gamer-moba`, `retro-synth`, `lava`, `ocean`, `toxic`, `arctic-mint`, `pastel`, `sakura`, `matrix`, `stealth-red`, `turkish`).
+- **Custom Multi-Color Gradients & Zone Coloring** — blend any 2, 3, or more hex colors at any angle, or color logical zones (`wasd`, `qwer`, `arrows`, `fkeys`, `numbers`, `modifiers`, `space`, `esc`).
+- **Persistent Onboard Flash Storage (`--save`)** — writes your per-key RGB design directly into keyboard flash memory (`0x8B` + Mode 11), so it persists across reboots and unplugging.
+- **10 Real-Time Custom Animations (`MI_03` `0xF1` streaming)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash` with customizable palettes, speed, and full `0–100%` brightness control.
+- **Interactive Dark-Mode GTK3 GUI** — 88-key Cairo keyboard canvas with live preview, click/drag per-key painting, preset selector, animation studio, and hardware mode controller.
+- **All 11 Hardware Built-in Modes (`0x88` / `0x89`)** — full brightness, speed, direction, color, colorful toggle, and factory reset support.
+
+---
+
+## Requirements / Gereksinimler
+
+- Linux kernel with `hidraw` (standard on all Linux distributions)
+- Python 3.8+
+- **Optional (for GUI):** PyGObject + GTK 3
+  - Arch / CachyOS / Manjaro: `sudo pacman -S python-gobject gtk3`
+  - Debian / Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0`
+  - Fedora: `sudo dnf install python3-gobject gtk3`
+- Keyboard connected via **USB cable** (`1a2c:2002`)
+
+---
+
+## Installation / Kurulum
+
+```bash
+git clone https://github.com/PASTRAWA/eva7-rgb4linux.git
+cd eva7-rgb4linux
+sudo ./install.sh
+```
+
+What `install.sh` does:
+1. Installs [`udev/70-gamepower-eva7.rules`](udev/70-gamepower-eva7.rules) to `/etc/udev/rules.d/` so you never need `sudo` to control your keyboard.
+2. Creates `~/.local/bin/eva7-rgb` CLI command.
+3. Adds a **GamePower EVA 7 RGB** desktop launcher entry.
+
+Verify permissions (`RW OK`):
+```bash
+eva7-rgb status
+```
+*(If permissions still show denied, unplug and replug the keyboard USB cable once.)*
+
+### Uninstall / Kaldırma
+```bash
+sudo ./uninstall.sh
+```
+
+---
+
+## Usage / Kullanım
+
+### Launch the GUI / Grafik Arayüzü Aç
+```bash
+eva7-rgb gui
+```
+
+### CLI Examples / Komut Satırı Örnekleri
+```bash
+# List all presets, animations, palettes, and hardware modes
+eva7-rgb list
+
+# Apply a color combination & save permanently to keyboard flash (Mode 11)
+eva7-rgb preset cyberpunk --save
+eva7-rgb preset ice-fire --save
+eva7-rgb preset gamer-fps --brightness 255 --save
+
+# Custom multi-color directional gradient
+eva7-rgb gradient "#ff0066,#8800ff,#00ffff" --angle 35 --save
+
+# Zone-based custom theme
+eva7-rgb zones --base "#101030" --wasd "#00ffdd" --arrows "#ff0066" --fkeys "#ffaa00" --save
+
+# Real-time live animations (MI_03 streaming)
+eva7-rgb animate plasma --palette aurora --speed 1.2 --brightness 255
+eva7-rgb animate wave --colors "#ff0077,#00eeff,#ffee00" --speed 1.0
+eva7-rgb animate fire
+eva7-rgb animate matrix-rain
+
+# Built-in hardware modes (0x88 / 0x89)
+eva7-rgb hw rotating-storm --brightness 255 --speed 4
+eva7-rgb hw always-on --color "#00ffcc" --brightness 255
+eva7-rgb hw heartbeat --color "#ff0066" --speed 3 --brightness 220
+
+# Factory reset lighting
+eva7-rgb reset
+```
+
+---
+
+## Protocol Documentation
+
+Full USB HID protocol notes (interface layout, `0x88`, `0x89`, `0x8B`, `0xF0 0xF4 0x01`, and `0xF1` frame formats) are documented in [`PROTOCOL.md`](PROTOCOL.md).
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## Legal & Credits
+
+- Independent interoperability project built for hardware owned by the author. Not affiliated with or endorsed by GamePower.
+- Contains **no proprietary vendor binaries, firmware, or assets** — 100% original code and factual protocol documentation.
+- Prior hardware research reference: [abdirisaqosman/gamepower-eva7-linux](https://github.com/abdirisaqosman/gamepower-eva7-linux).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

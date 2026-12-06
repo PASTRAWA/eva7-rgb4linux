@@ -1,0 +1,400 @@
+"""Custom color combination presets, gradient generator, zone painter, and live animation engine."""
+
+import colorsys
+import math
+import random
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .keymap import KEY_NORM_POS, KEYS, ZONES
+
+RGB = Tuple[int, int, int]
+
+
+def parse_hex_color(value: str) -> RGB:
+    """Parse '#RRGGBB' or 'RRGGBB' into an (R, G, B) tuple."""
+    s = value.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        raise ValueError(f"Geçersiz hex renk kodu: {value!r} (örnek: #ff00aa)")
+    return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+
+
+def rgb_to_hex(color: RGB) -> str:
+    return f"#{color[0]:02x}{color[1]:02x}{color[2]:02x}"
+
+
+def lerp_rgb(c1: RGB, c2: RGB, t: float) -> RGB:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * t),
+        int(c1[1] + (c2[1] - c1[1]) * t),
+        int(c1[2] + (c2[2] - c1[2]) * t),
+    )
+
+
+def sample_palette(colors: Sequence[RGB], t: float, cyclic: bool = False) -> RGB:
+    """Sample smoothly along a multi-color stop list at position t in [0, 1]."""
+    if not colors:
+        return (255, 255, 255)
+    if len(colors) == 1:
+        return colors[0]
+    if cyclic:
+        t = t % 1.0
+        n = len(colors)
+        pos = t * n
+        i = int(pos) % n
+        frac = pos - int(pos)
+        return lerp_rgb(colors[i], colors[(i + 1) % n], frac)
+    t = max(0.0, min(1.0, t))
+    n = len(colors) - 1
+    pos = t * n
+    i = min(n - 1, int(pos))
+    frac = pos - i
+    return lerp_rgb(colors[i], colors[i + 1], frac)
+
+
+def hsv_rgb(h: float, s: float = 1.0, v: float = 1.0) -> RGB:
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, max(0.0, min(1.0, s)), max(0.0, min(1.0, v)))
+    return (int(r * 255), int(g * 255), int(b * 255))
+
+
+# Named multi-color palettes (used by both static gradients and live animations)
+PALETTES: Dict[str, List[RGB]] = {
+    "cyberpunk":  [(255, 0, 128), (140, 0, 255), (0, 240, 255)],
+    "vaporwave":  [(255, 113, 206), (185, 103, 255), (1, 205, 254), (5, 255, 161)],
+    "sunset":     [(255, 45, 0), (255, 115, 0), (255, 0, 128), (75, 0, 175)],
+    "aurora":     [(0, 255, 140), (0, 210, 255), (110, 60, 255), (180, 0, 255)],
+    "fire":       [(255, 15, 0), (255, 95, 0), (255, 205, 0)],
+    "ocean":      [(0, 25, 130), (0, 110, 255), (0, 255, 220)],
+    "forest":     [(15, 130, 25), (80, 255, 40), (220, 255, 30)],
+    "toxic":      [(120, 255, 0), (0, 220, 90), (155, 0, 255)],
+    "ice-fire":   [(255, 30, 0), (255, 140, 0), (0, 170, 255), (0, 40, 255)],
+    "pastel":     [(255, 160, 190), (190, 160, 255), (140, 235, 255), (170, 255, 195)],
+    "candy":      [(255, 35, 110), (255, 210, 0), (0, 225, 255)],
+    "gold-noir":  [(40, 25, 0), (255, 165, 0), (255, 230, 90)],
+    "sakura":     [(255, 180, 210), (255, 70, 145), (255, 240, 248)],
+    "turkish":    [(230, 0, 20), (255, 255, 255), (230, 0, 20)],
+    "rainbow":    [(255, 0, 0), (255, 180, 0), (0, 255, 0), (0, 230, 255), (90, 0, 255), (255, 0, 180)],
+}
+
+
+def generate_gradient(colors: Sequence[RGB], angle_deg: float = 0.0) -> Dict[int, RGB]:
+    """Generate a smooth directional multi-color gradient across the 88 keys."""
+    rad = math.radians(angle_deg)
+    dx, dy = math.cos(rad), math.sin(rad)
+    # Project all normalized coordinates onto the direction vector and normalize [0, 1]
+    proj = {led: x * dx + y * dy for led, (x, y) in KEY_NORM_POS.items()}
+    lo = min(proj.values())
+    hi = max(proj.values())
+    span = max(hi - lo, 1e-6)
+    return {led: sample_palette(colors, (val - lo) / span, cyclic=False) for led, val in proj.items()}
+
+
+def generate_radial(colors: Sequence[RGB], cx: float = 0.5, cy: float = 0.5) -> Dict[int, RGB]:
+    """Generate a radial gradient from center (cx, cy) outward."""
+    dists = {led: math.hypot(x - cx, y - cy) for led, (x, y) in KEY_NORM_POS.items()}
+    hi = max(dists.values()) or 1.0
+    return {led: sample_palette(colors, d / hi, cyclic=False) for led, d in dists.items()}
+
+
+def generate_zones(
+    base: RGB,
+    zone_colors: Dict[str, RGB],
+) -> Dict[int, RGB]:
+    """Build a per-key color map from a base color plus zone overrides."""
+    frame: Dict[int, RGB] = {k.led: base for k in KEYS}
+    for zone_name, color in zone_colors.items():
+        leds = ZONES.get(zone_name.lower())
+        if leds:
+            for led in leds:
+                frame[led] = color
+    return frame
+
+
+def _preset_cyberpunk() -> Dict[int, RGB]:
+    frame = generate_gradient(PALETTES["cyberpunk"], angle_deg=25)
+    for led in ZONES["wasd"]:
+        frame[led] = (255, 235, 0)
+    frame[0] = (255, 235, 0)  # Esc
+    for led in ZONES["arrows"]:
+        frame[led] = (255, 235, 0)
+    return frame
+
+
+def _preset_gamer_fps() -> Dict[int, RGB]:
+    frame = generate_zones(
+        base=(12, 22, 95),
+        zone_colors={
+            "modifiers": (25, 0, 120),
+            "fkeys": (0, 80, 180),
+            "numbers": (255, 130, 0),
+            "wasd": (0, 255, 230),
+            "arrows": (0, 255, 230),
+            "space": (0, 200, 255),
+            "esc": (255, 20, 40),
+        },
+    )
+    # Highlight R (reload), E/F (use), G (grenade), C/Shift/Ctrl
+    for led in (40, 41, 62, 63):
+        frame[led] = (255, 45, 70)
+    return frame
+
+
+def _preset_gamer_moba() -> Dict[int, RGB]:
+    frame = generate_zones(
+        base=(15, 20, 65),
+        zone_colors={
+            "numbers": (160, 0, 255),
+            "qwer": (255, 200, 0),
+            "space": (0, 220, 255),
+            "esc": (255, 30, 30),
+        },
+    )
+    for led in (61, 62):  # D, F (summoner spells)
+        frame[led] = (0, 255, 110)
+    for led in (81, 47):  # B (recall), P (shop)
+        frame[led] = (0, 200, 255)
+    return frame
+
+
+def _preset_turkish() -> Dict[int, RGB]:
+    frame = {k.led: (235, 0, 15) for k in KEYS}
+    # White crescent & star inspired center highlight
+    crescent = {39, 40, 41, 59, 60, 77, 78, 79, 80}
+    star = {43, 64, 65}
+    for led in crescent | star:
+        frame[led] = (255, 255, 255)
+    return frame
+
+
+def _preset_matrix_static() -> Dict[int, RGB]:
+    frame: Dict[int, RGB] = {}
+    for k in KEYS:
+        _, y = KEY_NORM_POS[k.led]
+        # Brighter green toward bottom, crisp lime on WASD/Enter
+        g = int(70 + 185 * (1.0 - abs(y - 0.5) * 1.3))
+        frame[k.led] = (0, max(50, min(255, g)), 18)
+    for led in ZONES["wasd"] | {70, 0}:
+        frame[led] = (140, 255, 140)
+    return frame
+
+
+def _preset_ice_fire() -> Dict[int, RGB]:
+    frame: Dict[int, RGB] = {}
+    for k in KEYS:
+        x, y = KEY_NORM_POS[k.led]
+        if x < 0.48:
+            frame[k.led] = sample_palette([(255, 15, 0), (255, 110, 0), (255, 210, 40)], x / 0.48)
+        elif x > 0.52:
+            frame[k.led] = sample_palette([(150, 240, 255), (0, 160, 255), (0, 30, 255)], (x - 0.52) / 0.48)
+        else:
+            frame[k.led] = (255, 255, 255)
+    return frame
+
+
+def _preset_retro_synth() -> Dict[int, RGB]:
+    frame = generate_gradient([(255, 0, 110), (255, 140, 0), (140, 0, 255)], angle_deg=90)
+    for led in ZONES["modifiers"]:
+        frame[led] = (0, 235, 255)
+    for led in ZONES["space"]:
+        frame[led] = (255, 230, 0)
+    return frame
+
+
+def _preset_stealth_red() -> Dict[int, RGB]:
+    return generate_zones(
+        base=(110, 0, 8),
+        zone_colors={
+            "wasd": (255, 0, 0),
+            "arrows": (255, 0, 0),
+            "esc": (255, 180, 0),
+            "modifiers": (45, 0, 5),
+        },
+    )
+
+
+def _preset_arctic_mint() -> Dict[int, RGB]:
+    frame = generate_gradient([(0, 255, 180), (0, 180, 255), (170, 230, 255)], angle_deg=15)
+    for led in ZONES["modifiers"]:
+        frame[led] = (180, 245, 255)
+    return frame
+
+
+STATIC_PRESETS: Dict[str, dict] = {
+    "cyberpunk":    {"label": "Cyberpunk 2077 (Pembe / Cyan + Sarı WASD)", "fn": _preset_cyberpunk},
+    "vaporwave":    {"label": "Vaporwave (Pembe → Mor → Turkuaz)",         "fn": lambda: generate_gradient(PALETTES["vaporwave"], 0)},
+    "sunset":       {"label": "Gün Batımı (Turuncu → Pembe → Mor)",        "fn": lambda: generate_gradient(PALETTES["sunset"], 35)},
+    "aurora":       {"label": "Kuzey Işıkları (Yeşil → Mavi → Mor)",       "fn": lambda: generate_gradient(PALETTES["aurora"], 15)},
+    "ice-fire":     {"label": "Buz & Ateş (Sol Ateş / Sağ Buz)",           "fn": _preset_ice_fire},
+    "gamer-fps":    {"label": "FPS Oyuncu (Cyan WASD + Kırmızı Aksiyon)",  "fn": _preset_gamer_fps},
+    "gamer-moba":   {"label": "MOBA Oyuncu (Altın QWER + Yeşil DF)",       "fn": _preset_gamer_moba},
+    "retro-synth":  {"label": "Synthwave (Gün Batımı + Cyan Kenarlar)",    "fn": _preset_retro_synth},
+    "lava":         {"label": "Lav & Kor (Kırmızı → Turuncu → Altın)",     "fn": lambda: generate_gradient(PALETTES["fire"], 90)},
+    "ocean":        {"label": "Derin Okyanus (Lacivert → Turkuaz)",        "fn": lambda: generate_gradient(PALETTES["ocean"], 20)},
+    "toxic":        {"label": "Toksik Neon (Asit Yeşil ↔ Mor)",            "fn": lambda: generate_gradient(PALETTES["toxic"], 30)},
+    "arctic-mint":  {"label": "Arktik Nane (Mint → Buz Mavisi)",           "fn": _preset_arctic_mint},
+    "pastel":       {"label": "Pastel Gökkuşağı",                          "fn": lambda: generate_gradient(PALETTES["pastel"], 0)},
+    "sakura":       {"label": "Sakura (Pembe & Beyaz)",                    "fn": lambda: generate_radial(PALETTES["sakura"], 0.5, 0.5)},
+    "matrix":       {"label": "Matrix (Yeşil Kod)",                        "fn": _preset_matrix_static},
+    "stealth-red":  {"label": "Karanlık Kırmızı (Stealth)",                "fn": _preset_stealth_red},
+    "turkish":      {"label": "Ay Yıldız (Kırmızı & Beyaz)",               "fn": _preset_turkish},
+}
+
+
+# --- Real-time Animation Engine (streamed via MI_03 0xF1) ---
+
+ANIMATIONS: Dict[str, dict] = {
+    "wave":           {"label": "Akıcı Renk Dalgası (Palette Wave)"},
+    "diagonal-wave":  {"label": "Çapraz Neon Dalga (Diagonal Wave)"},
+    "plasma":         {"label": "2D Plazma Alanı (Organic Plasma)"},
+    "radar":          {"label": "Dönen Radar Taraması (Color Radar)"},
+    "breathing":      {"label": "Çoklu Renk Nefes (Multi-Color Breath)"},
+    "gradient-shift": {"label": "Kayan Gradyan (Drifting Gradient)"},
+    "fire":           {"label": "Canlı Alev Simülasyonu (Fire)"},
+    "matrix-rain":    {"label": "Matrix Dijital Yağmur (Matrix Rain)"},
+    "twinkle":        {"label": "Yıldız Parıltısı (Palette Twinkle)"},
+    "dual-clash":     {"label": "Çift Renk Çarpışması (Dual Clash)"},
+}
+
+
+class AnimationEngine:
+    """Stateful real-time per-key RGB frame generator."""
+
+    def __init__(
+        self,
+        effect: str = "wave",
+        palette: Optional[Sequence[RGB]] = None,
+        speed: float = 1.0,
+    ):
+        self.effect = effect if effect in ANIMATIONS else "wave"
+        self.palette: List[RGB] = list(palette) if palette else list(PALETTES["cyberpunk"])
+        self.speed = max(0.1, float(speed))
+        # Persistent state for stateful effects (matrix rain, twinkle, fire)
+        self._rng = random.Random(42)
+        self._rain_drops = [self._rng.uniform(-1.5, 1.5) for _ in range(18)]
+        self._rain_speeds = [self._rng.uniform(0.55, 1.35) for _ in range(18)]
+        self._twinkle_phase = {k.led: self._rng.uniform(0, math.tau) for k in KEYS}
+        self._twinkle_rate = {k.led: self._rng.uniform(0.7, 2.2) for k in KEYS}
+        self._twinkle_color = {k.led: self._rng.random() for k in KEYS}
+        self._last_t: float = 0.0
+
+    def render(self, t: float) -> Dict[int, RGB]:
+        dt = max(0.0, min(0.2, t - self._last_t))
+        self._last_t = t
+        ts = t * self.speed
+        pal = self.palette
+        eff = self.effect
+        frame: Dict[int, RGB] = {}
+
+        if eff == "wave":
+            for k in KEYS:
+                x, _ = KEY_NORM_POS[k.led]
+                frame[k.led] = sample_palette(pal, (x * 0.9 - ts * 0.35) % 1.0, cyclic=True)
+
+        elif eff == "diagonal-wave":
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                frame[k.led] = sample_palette(pal, (x * 0.65 + y * 0.45 - ts * 0.4) % 1.0, cyclic=True)
+
+        elif eff == "plasma":
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                v = (
+                    math.sin(x * 5.0 + ts * 1.7)
+                    + math.sin(y * 4.5 - ts * 1.3)
+                    + math.sin((x + y) * 4.0 + ts * 1.1)
+                    + math.sin(math.hypot(x - 0.5, y - 0.5) * 7.0 - ts * 2.0)
+                )
+                u = (v / 8.0) + 0.5
+                frame[k.led] = sample_palette(pal, u, cyclic=True)
+
+        elif eff == "radar":
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                angle = (math.atan2(y - 0.5, x - 0.5) / math.tau + 0.5 + ts * 0.35) % 1.0
+                frame[k.led] = sample_palette(pal, angle, cyclic=True)
+
+        elif eff == "breathing":
+            cycle = ts * 0.45
+            idx = int(cycle) % len(pal)
+            c = pal[idx]
+            # Smooth raised-cosine pulse 0.22 .. 1.0 (keeps keys visible even at trough)
+            level = 0.22 + 0.78 * (0.5 - 0.5 * math.cos((cycle % 1.0) * math.tau))
+            col = (int(c[0] * level), int(c[1] * level), int(c[2] * level))
+            for k in KEYS:
+                frame[k.led] = col
+
+        elif eff == "gradient-shift":
+            shift = (ts * 0.15) % 1.0
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                pos = (x * 0.75 + y * 0.25 + shift) % 1.0
+                frame[k.led] = sample_palette(pal, pos, cyclic=True)
+
+        elif eff == "fire":
+            fire_pal = [(110, 8, 0), (225, 35, 0), (255, 105, 0), (255, 200, 20), (255, 255, 175)]
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                # Heat rises from bottom (y=1) to top (y=0)
+                flicker = (
+                    0.55
+                    + 0.22 * math.sin(x * 11.0 + ts * 5.2 + y * 4.0)
+                    + 0.14 * math.sin(x * 19.0 - ts * 7.8)
+                    + 0.09 * math.cos(y * 9.0 + ts * 9.1)
+                )
+                heat = max(0.0, min(1.0, (y * 0.72 + 0.28) * (0.62 + 0.58 * flicker)))
+                frame[k.led] = sample_palette(fire_pal, heat, cyclic=False)
+
+        elif eff == "matrix-rain":
+            head_col = (210, 255, 225)
+            tail_col = pal[0] if pal != PALETTES["cyberpunk"] else (0, 255, 70)
+            bg_col = (0, 48, 18)
+            for col_i in range(len(self._rain_drops)):
+                self._rain_drops[col_i] += dt * self.speed * self._rain_speeds[col_i]
+                if self._rain_drops[col_i] > 1.75:
+                    self._rain_drops[col_i] = self._rng.uniform(-0.6, -0.05)
+                    self._rain_speeds[col_i] = self._rng.uniform(0.6, 1.4)
+            for k in KEYS:
+                _, y = KEY_NORM_POS[k.led]
+                drop_y = self._rain_drops[k.col % len(self._rain_drops)]
+                dist = drop_y - y
+                if 0.0 <= dist < 0.16:
+                    frame[k.led] = head_col
+                elif 0.16 <= dist < 0.88:
+                    fade = 1.0 - (dist - 0.16) / 0.72
+                    frame[k.led] = lerp_rgb(bg_col, tail_col, fade ** 1.25)
+                else:
+                    frame[k.led] = bg_col
+
+        elif eff == "twinkle":
+            for k in KEYS:
+                ph = self._twinkle_phase[k.led] + ts * 2.5 * self._twinkle_rate[k.led]
+                glow = (0.5 + 0.5 * math.sin(ph)) ** 1.6
+                base = sample_palette(pal, self._twinkle_color[k.led], cyclic=True)
+                frame[k.led] = (
+                    int(base[0] * (0.35 + 0.65 * glow)),
+                    int(base[1] * (0.35 + 0.65 * glow)),
+                    int(base[2] * (0.35 + 0.65 * glow)),
+                )
+
+        elif eff == "dual-clash":
+            c_left = pal[0]
+            c_right = pal[-1] if len(pal) > 1 else (0, 240, 255)
+            split = 0.5 + 0.38 * math.sin(ts * 1.4)
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                wave_split = split + 0.08 * math.sin(y * 6.0 + ts * 3.0)
+                blend = max(0.0, min(1.0, (x - wave_split + 0.12) / 0.24))
+                col = lerp_rgb(c_left, c_right, blend)
+                # Bright white spark right on the clash boundary
+                spark = max(0.0, 1.0 - abs(x - wave_split) / 0.07)
+                if spark > 0:
+                    col = lerp_rgb(col, (255, 255, 255), spark * 0.75)
+                frame[k.led] = col
+
+        else:
+            for k in KEYS:
+                frame[k.led] = pal[0]
+
+        return frame

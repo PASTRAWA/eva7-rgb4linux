@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Entrypoint for the GamePower EVA 7 Linux Custom RGB Driver."""
+
+import os
+import sys
+
+# Ensure package import works whether invoked via symlink or directly
+ROOT = os.path.dirname(os.path.realpath(__file__))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from eva7_rgb.cli import main
+
+if __name__ == "__main__":
+    sys.exit(main())
