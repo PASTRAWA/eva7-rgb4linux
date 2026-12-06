@@ -18,6 +18,7 @@ from .effects import (
     STATIC_PRESETS,
     AnimationEngine,
     generate_gradient,
+    parse_hex_color,
     rgb_to_hex,
 )
 from .keymap import KEYS, ZONES
@@ -34,6 +35,9 @@ from .service import (
     format_autostart_summary,
     is_service_active,
     is_service_enabled,
+    load_autostart_config,
+    reload_service,
+    start_service,
     stop_service_if_running,
 )
 
@@ -259,6 +263,7 @@ class Eva7Window(Gtk.Window):
         self.connected = False
         self.brightness = 255
         self._active_kind = "static"  # "static" | "anim" | "hw"
+        self._user_stopped = False
         self._last_static_meta: Dict[str, object] = {"kind": "preset", "name": "cyberpunk"}
         self._syncing_brightness = False
         self._brightness_scales: List[Gtk.Scale] = []
@@ -273,6 +278,7 @@ class Eva7Window(Gtk.Window):
 
         self._apply_css()
         self._build_ui()
+        self._restore_saved_state()
         self._try_connect()
         self.connect("destroy", self._on_destroy)
 
@@ -460,7 +466,7 @@ class Eva7Window(Gtk.Window):
         btn_row.pack_start(self.start_anim_btn, False, False, 0)
 
         self.stop_anim_btn = Gtk.Button(label="Durdur")
-        self.stop_anim_btn.connect("clicked", lambda _b: self._stop_animation())
+        self.stop_anim_btn.connect("clicked", self._on_stop_anim_clicked)
         btn_row.pack_start(self.stop_anim_btn, False, False, 0)
         box.pack_start(btn_row, False, False, 0)
 
@@ -628,8 +634,12 @@ class Eva7Window(Gtk.Window):
         if not self.connected:
             return
 
-        if self._active_kind == "anim" and self._anim_thread and self._anim_thread.is_alive():
-            # Running animation thread reads self.brightness on every frame
+        if self._active_kind == "anim":
+            if self._anim_thread and self._anim_thread.is_alive():
+                # Running GUI animation thread reads self.brightness on every frame
+                return
+            if is_service_active():
+                reload_service(self._build_current_autostart_config())
             return
         if self._active_kind == "hw":
             try:
@@ -649,6 +659,7 @@ class Eva7Window(Gtk.Window):
 
     def _send_static_frame(self, frame: Dict[int, RGB], save: bool = False, quiet: bool = False):
         self._stop_animation()
+        self._user_stopped = False
         if stop_service_if_running():
             self._refresh_autostart_buttons()
         self._active_kind = "hw" if save else "static"
@@ -714,9 +725,12 @@ class Eva7Window(Gtk.Window):
             self._anim_engine.effect = eff
             self._anim_engine.palette = pal
             self._anim_engine.speed = spd
+        if self._active_kind == "anim" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
 
     def _start_animation(self):
         self._stop_animation()
+        self._user_stopped = False
         if stop_service_if_running():
             self._refresh_autostart_buttons()
         self._active_kind = "anim"
@@ -759,6 +773,14 @@ class Eva7Window(Gtk.Window):
             self._anim_stop.set()
             self._anim_thread.join(timeout=0.5)
 
+    def _on_stop_anim_clicked(self, _btn):
+        self._stop_animation()
+        self._user_stopped = True
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "static"
+        self.msg_lbl.set_text("Animasyon durduruldu.")
+
     def _on_canvas_paint(self, led: int):
         col = _rgba_to_rgb(self.brush_btn.get_rgba())
         self.painter_frame[led] = col
@@ -796,6 +818,7 @@ class Eva7Window(Gtk.Window):
 
     def _on_hw_apply(self, _btn):
         self._stop_animation()
+        self._user_stopped = False
         if stop_service_if_running():
             self._refresh_autostart_buttons()
         self._active_kind = "hw"
@@ -888,6 +911,7 @@ class Eva7Window(Gtk.Window):
         return cfg
 
     def _on_autostart_enable(self, _btn):
+        self._user_stopped = False
         cfg = self._build_current_autostart_config()
         # Release our hidraw handles so the systemd daemon owns the device cleanly
         self._stop_animation()
@@ -902,15 +926,92 @@ class Eva7Window(Gtk.Window):
             self._try_connect()
 
     def _on_autostart_disable(self, _btn):
+        self._user_stopped = True
         disable_autostart()
         self._refresh_autostart_buttons()
         self._try_connect()
         self.msg_lbl.set_text("Otomatik başlatma servisi kapatıldı.")
 
+    def _restore_saved_state(self):
+        """Restore previously saved autostart config into GUI controls on startup."""
+        cfg = load_autostart_config()
+        if not cfg:
+            return
+        self._syncing_brightness = True
+        try:
+            self.brightness = int(cfg.get("brightness", 255))
+            for sc in self._brightness_scales:
+                sc.set_value(self.brightness)
+        finally:
+            self._syncing_brightness = False
+
+        kind = cfg.get("kind")
+        if kind == "animate":
+            self._active_kind = "anim"
+            eff = str(cfg.get("effect", "wave"))
+            if eff in ANIMATIONS:
+                self.anim_combo.set_active_id(eff)
+            if cfg.get("colors"):
+                cols = cfg["colors"]
+                self.pal_combo.set_active_id("__custom__")
+                for idx, btn in enumerate((self.anim_c1, self.anim_c2, self.anim_c3)):
+                    if idx < len(cols):
+                        try:
+                            btn.set_rgba(_rgb_to_rgba(parse_hex_color(cols[idx])))
+                        except ValueError:
+                            pass
+            elif cfg.get("palette") in PALETTES:
+                self.pal_combo.set_active_id(str(cfg["palette"]))
+            self.anim_speed.set_value(float(cfg.get("speed", 1.0)))
+            self._sync_anim_params()
+            self.notebook.set_current_page(1)
+        elif kind == "hw":
+            self._active_kind = "hw"
+            if str(cfg.get("mode", "")) in HW_MODES:
+                self.hw_combo.set_active_id(str(cfg["mode"]))
+            try:
+                self.hw_color.set_rgba(_rgb_to_rgba(parse_hex_color(str(cfg.get("color", "#00d4ff")))))
+            except ValueError:
+                pass
+            self.hw_speed.set_value(int(cfg.get("speed", 4)))
+            self.hw_dir.set_active_id(str(cfg.get("direction", 0)))
+            self.hw_colorful.set_active(bool(cfg.get("colorful", False)))
+        elif kind == "preset":
+            self._active_kind = "static"
+            name = str(cfg.get("name", "cyberpunk"))
+            if name in STATIC_PRESETS:
+                self._last_static_meta = {"kind": "preset", "name": name}
+                self.current_frame = STATIC_PRESETS[name]["fn"]()
+                self.canvas.set_frame(self.current_frame)
+        elif kind == "gradient":
+            self._active_kind = "static"
+            self._last_static_meta = {
+                "kind": "gradient",
+                "colors": list(cfg.get("colors", ["#ff0066", "#00ffff"])),
+                "angle": float(cfg.get("angle", 0.0)),
+            }
+
     def _on_destroy(self, _w):
+        was_anim_running = (
+            self._active_kind == "anim"
+            and self._anim_thread is not None
+            and self._anim_thread.is_alive()
+        )
+        autostart_on = is_service_enabled()
+
+        # Always stop GUI's own thread and release hidraw handles FIRST
         self._stop_animation()
         with self._hw_lock:
             self.kb.close()
+
+        # Seamlessly hand off to systemd daemon so chosen animations/modes keep running after closing GUI!
+        if not self._user_stopped and (was_anim_running or (autostart_on and not is_service_active())):
+            try:
+                cfg = self._build_current_autostart_config()
+                start_service(cfg)
+            except Exception:
+                pass
+
         Gtk.main_quit()
 
 

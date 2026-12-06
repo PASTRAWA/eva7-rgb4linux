@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from typing import Any, Dict, List, Optional
 
@@ -101,16 +102,37 @@ def stop_service_if_running() -> bool:
     return False
 
 
+def start_service(cfg: Dict[str, Any]) -> str:
+    """Save config, ensure user unit exists, and start/restart service now (without changing boot-enable)."""
+    save_autostart_config(cfg)
+    install_user_unit()
+    _run_systemctl("daemon-reload")
+    res = _run_systemctl("restart", SERVICE_NAME)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or res.stdout.strip() or "systemctl --user restart başarısız oldu.")
+    return SERVICE_PATH
+
+
+def reload_service(cfg: Dict[str, Any]) -> bool:
+    """Update saved config and send SIGHUP if the background daemon is active."""
+    save_autostart_config(cfg)
+    if is_service_active():
+        res = _run_systemctl("reload", SERVICE_NAME)
+        return res.returncode == 0
+    return False
+
+
 def enable_autostart(cfg: Dict[str, Any]) -> str:
     """Save startup config, install user unit, enable on login, and start/restart now."""
     save_autostart_config(cfg)
     install_user_unit()
     _run_systemctl("daemon-reload")
-    res = _run_systemctl("enable", "--now", SERVICE_NAME)
+    res = _run_systemctl("enable", SERVICE_NAME)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or res.stdout.strip() or "systemctl --user enable başarısız oldu.")
-    # Restart so updated config takes effect immediately if it was already running
-    _run_systemctl("restart", SERVICE_NAME)
+    res2 = _run_systemctl("restart", SERVICE_NAME)
+    if res2.returncode != 0:
+        raise RuntimeError(res2.stderr.strip() or res2.stdout.strip() or "systemctl --user restart başarısız oldu.")
     return SERVICE_PATH
 
 
@@ -191,6 +213,7 @@ def run_daemon() -> int:
             kb.open()
             kind = cfg.get("kind", "animate")
             brightness = int(cfg.get("brightness", 255))
+            print(f"[eva7-rgb daemon] applying: {format_autostart_summary(cfg)}", file=sys.stderr, flush=True)
 
             if kind == "animate":
                 effect = str(cfg.get("effect", "wave"))
@@ -253,8 +276,9 @@ def run_daemon() -> int:
                         break
                     time.sleep(2.0)
 
-        except (Eva7Error, OSError):
+        except (Eva7Error, OSError) as exc:
             # Keyboard unplugged or busy; wait and retry seamlessly
+            print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
             time.sleep(2.0)
         finally:
             kb.close()
