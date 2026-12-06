@@ -15,6 +15,11 @@ from eva7_rgb.effects import (
 )
 from eva7_rgb.keymap import KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
 from eva7_rgb.protocol import HW_MODES, _make_report
+from eva7_rgb.service import (
+    _build_static_frame,
+    format_autostart_summary,
+    render_service_unit,
+)
 
 
 class TestKeymap(unittest.TestCase):
@@ -78,6 +83,27 @@ class TestEffects(unittest.TestCase):
             for t in (0.0, 0.5, 1.5, 3.0):
                 frame = eng.render(t)
                 self.assertEqual(len(frame), 88, f"Animation {eff_name} missing keys")
+
+
+class TestService(unittest.TestCase):
+    def test_render_service_unit(self):
+        unit = render_service_unit("/usr/local/bin/eva7-rgb")
+        self.assertIn("ExecStart=/usr/local/bin/eva7-rgb daemon", unit)
+        self.assertIn("WantedBy=default.target", unit)
+
+    def test_build_static_frame_variants(self):
+        f1 = _build_static_frame({"kind": "preset", "name": "vaporwave"})
+        self.assertEqual(len(f1), 88)
+        f2 = _build_static_frame({"kind": "gradient", "colors": ["#ff0000", "#0000ff"], "angle": 45})
+        self.assertEqual(len(f2), 88)
+        f3 = _build_static_frame({"kind": "painter", "keys": {"0": [255, 0, 0], "39": [0, 255, 0]}})
+        self.assertEqual(f3[0], (255, 0, 0))
+        self.assertEqual(f3[39], (0, 255, 0))
+
+    def test_format_summary(self):
+        s = format_autostart_summary({"kind": "animate", "effect": "plasma", "palette": "aurora", "speed": 1.2, "brightness": 255})
+        self.assertIn("plasma", s)
+        self.assertIn("aurora", s)
 
 
 if __name__ == "__main__":

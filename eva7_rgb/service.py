@@ -1,0 +1,283 @@
+"""Background daemon and systemd --user autostart management for GamePower EVA 7."""
+
+import json
+import os
+import signal
+import subprocess
+import time
+from typing import Any, Dict, List, Optional
+
+from .effects import (
+    ANIMATIONS,
+    PALETTES,
+    STATIC_PRESETS,
+    AnimationEngine,
+    generate_gradient,
+    parse_hex_color,
+    rgb_to_hex,
+)
+from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
+
+CONFIG_DIR = os.path.expanduser("~/.config/eva7-rgb")
+AUTOSTART_CONFIG_PATH = os.path.join(CONFIG_DIR, "autostart.json")
+SYSTEMD_USER_DIR = os.path.expanduser("~/.config/systemd/user")
+SERVICE_NAME = "eva7-rgb.service"
+SERVICE_PATH = os.path.join(SYSTEMD_USER_DIR, SERVICE_NAME)
+
+
+def render_service_unit(exec_path: str) -> str:
+    return f"""[Unit]
+Description=GamePower EVA 7 Linux Custom RGB Autostart Daemon
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart={exec_path} daemon
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def resolve_executable() -> str:
+    local_bin = os.path.expanduser("~/.local/bin/eva7-rgb")
+    if os.path.exists(local_bin):
+        return local_bin
+    repo_bin = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "eva7-rgb"))
+    return repo_bin
+
+
+def load_autostart_config() -> Optional[Dict[str, Any]]:
+    try:
+        with open(AUTOSTART_CONFIG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_autostart_config(cfg: Dict[str, Any]) -> str:
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(AUTOSTART_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    return AUTOSTART_CONFIG_PATH
+
+
+def install_user_unit(exec_path: Optional[str] = None) -> str:
+    os.makedirs(SYSTEMD_USER_DIR, exist_ok=True)
+    unit_text = render_service_unit(exec_path or resolve_executable())
+    with open(SERVICE_PATH, "w", encoding="utf-8") as f:
+        f.write(unit_text)
+    return SERVICE_PATH
+
+
+def _run_systemctl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def is_service_active() -> bool:
+    res = _run_systemctl("is-active", SERVICE_NAME)
+    return res.returncode == 0 and res.stdout.strip() == "active"
+
+
+def is_service_enabled() -> bool:
+    res = _run_systemctl("is-enabled", SERVICE_NAME)
+    return res.returncode == 0 and res.stdout.strip() == "enabled"
+
+
+def stop_service_if_running() -> bool:
+    """Stop the background daemon if active so interactive CLI/GUI doesn't clash on hidraw."""
+    if is_service_active():
+        _run_systemctl("stop", SERVICE_NAME)
+        return True
+    return False
+
+
+def enable_autostart(cfg: Dict[str, Any]) -> str:
+    """Save startup config, install user unit, enable on login, and start/restart now."""
+    save_autostart_config(cfg)
+    install_user_unit()
+    _run_systemctl("daemon-reload")
+    res = _run_systemctl("enable", "--now", SERVICE_NAME)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or res.stdout.strip() or "systemctl --user enable başarısız oldu.")
+    # Restart so updated config takes effect immediately if it was already running
+    _run_systemctl("restart", SERVICE_NAME)
+    return SERVICE_PATH
+
+
+def disable_autostart() -> None:
+    """Stop and disable the systemd --user autostart service."""
+    _run_systemctl("disable", "--now", SERVICE_NAME)
+
+
+def _resolve_colors(raw_colors: List[str]) -> List[RGB]:
+    out: List[RGB] = []
+    for c in raw_colors:
+        if isinstance(c, str):
+            out.append(parse_hex_color(c))
+        elif isinstance(c, (list, tuple)) and len(c) == 3:
+            out.append((int(c[0]), int(c[1]), int(c[2])))
+    return out
+
+
+def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
+    kind = cfg.get("kind")
+    if kind == "preset":
+        name = str(cfg.get("name", "cyberpunk")).lower()
+        if name not in STATIC_PRESETS:
+            name = "cyberpunk"
+        return STATIC_PRESETS[name]["fn"]()
+    if kind == "gradient":
+        cols = _resolve_colors(cfg.get("colors", ["#ff0066", "#00ffff"]))
+        if len(cols) < 2:
+            cols = [(255, 0, 102), (0, 255, 255)]
+        return generate_gradient(cols, angle_deg=float(cfg.get("angle", 0.0)))
+    if kind == "painter":
+        raw_map = cfg.get("keys", {})
+        return {int(k): (int(v[0]), int(v[1]), int(v[2])) for k, v in raw_map.items()}
+    return STATIC_PRESETS["cyberpunk"]["fn"]()
+
+
+def run_daemon() -> int:
+    """Hotplug-resilient background daemon driven by ~/.config/eva7-rgb/autostart.json."""
+    running = True
+    reload_flag = False
+
+    def _on_stop(_sig, _frame):
+        nonlocal running
+        running = False
+
+    def _on_reload(_sig, _frame):
+        nonlocal reload_flag
+        reload_flag = True
+
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGTERM, _on_stop)
+    signal.signal(signal.SIGHUP, _on_reload)
+
+    cfg = load_autostart_config() or {
+        "kind": "animate",
+        "effect": "wave",
+        "palette": "cyberpunk",
+        "speed": 1.0,
+        "brightness": 255,
+        "fps": 28,
+    }
+
+    while running:
+        if reload_flag:
+            reload_flag = False
+            loaded = load_autostart_config()
+            if loaded:
+                cfg = loaded
+
+        nodes = discover_nodes()
+        if not nodes.mi02:
+            # Keyboard not connected via USB yet (e.g. wireless mode or unplugged)
+            time.sleep(2.0)
+            continue
+
+        kb = Eva7Keyboard()
+        try:
+            kb.open()
+            kind = cfg.get("kind", "animate")
+            brightness = int(cfg.get("brightness", 255))
+
+            if kind == "animate":
+                effect = str(cfg.get("effect", "wave"))
+                if effect not in ANIMATIONS:
+                    effect = "wave"
+                raw_cols = cfg.get("colors")
+                if raw_cols:
+                    palette = _resolve_colors(raw_cols)
+                else:
+                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                speed = float(cfg.get("speed", 1.0))
+                fps = max(1, min(60, int(cfg.get("fps", 28))))
+                interval = 1.0 / fps
+
+                engine = AnimationEngine(effect=effect, palette=palette, speed=speed)
+                kb.enter_streaming_mode()
+                t0 = time.monotonic()
+
+                while running and not reload_flag:
+                    tick = time.monotonic()
+                    frame = engine.render(tick - t0)
+                    kb.stream_frame(frame, brightness=brightness)
+                    elapsed = time.monotonic() - tick
+                    if elapsed < interval:
+                        time.sleep(interval - elapsed)
+
+            elif kind == "hw":
+                mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
+                if mode_raw in HW_MODES:
+                    mode_id = HW_MODES[mode_raw]["id"]
+                elif mode_raw.isdigit():
+                    mode_id = int(mode_raw)
+                else:
+                    mode_id = 5
+                color = parse_hex_color(str(cfg.get("color", "#00d4ff")))
+                kb.set_hw_mode(
+                    mode_id=mode_id,
+                    color=color,
+                    brightness=brightness,
+                    speed=int(cfg.get("speed", 4)),
+                    direction=int(cfg.get("direction", 0)),
+                    colorful=bool(cfg.get("colorful", False)),
+                )
+                # Keep watching for USB disconnect/replug or SIGHUP reload
+                while running and not reload_flag:
+                    if not discover_nodes().mi02:
+                        break
+                    time.sleep(2.0)
+
+            else:
+                # Static frame: preset, gradient, or painter
+                frame = _build_static_frame(cfg)
+                if cfg.get("save_flash"):
+                    kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
+                else:
+                    kb.stream_frame(frame, brightness=brightness)
+                while running and not reload_flag:
+                    if not discover_nodes().mi02:
+                        break
+                    time.sleep(2.0)
+
+        except (Eva7Error, OSError):
+            # Keyboard unplugged or busy; wait and retry seamlessly
+            time.sleep(2.0)
+        finally:
+            kb.close()
+
+    return 0
+
+
+def format_autostart_summary(cfg: Optional[Dict[str, Any]]) -> str:
+    if not cfg:
+        return "Henüz kayıtlı bir otomatik başlatma ayarı yok."
+    kind = cfg.get("kind", "?")
+    bright = cfg.get("brightness", 255)
+    if kind == "animate":
+        pal = cfg.get("palette") or ",".join(
+            c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
+        )
+        return f"Canlı Animasyon: {cfg.get('effect')} | palet={pal} | hız={cfg.get('speed', 1.0)} | parlaklık={bright}"
+    if kind == "preset":
+        return f"Renk Kombinasyonu: {cfg.get('name')} | parlaklık={bright}"
+    if kind == "gradient":
+        return f"Özel Gradyan: {','.join(cfg.get('colors', []))} | açı={cfg.get('angle', 0)}° | parlaklık={bright}"
+    if kind == "painter":
+        return f"Özel Tuş Boyaması ({len(cfg.get('keys', {}))} tuş) | parlaklık={bright}"
+    if kind == "hw":
+        return f"Donanım Modu: {cfg.get('mode')} | renk={cfg.get('color', '#00d4ff')} | parlaklık={bright}"
+    return json.dumps(cfg)

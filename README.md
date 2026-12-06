@@ -15,6 +15,7 @@ Native Linux userspace RGB driver, custom color-combination engine, real-time an
 - **10 Real-Time Custom Animations (`MI_03` `0xF1` streaming)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash` with customizable palettes, speed, and full `0–100%` brightness control.
 - **Interactive Dark-Mode GTK3 GUI** — 88-key Cairo keyboard canvas with live preview, click/drag per-key painting, preset selector, animation studio, and hardware mode controller.
 - **All 11 Hardware Built-in Modes (`0x88` / `0x89`)** — full brightness, speed, direction, color, colorful toggle, and factory reset support.
+- **Autostart Background Service (`systemd --user`)** — automatically starts your favorite live animation or color theme on login and seamlessly reconnects whenever you plug the keyboard USB cable back in.
 
 ---
 
@@ -93,6 +94,22 @@ eva7-rgb hw heartbeat --color "#ff0066" --speed 3 --brightness 220
 # Factory reset lighting
 eva7-rgb reset
 ```
+
+### Autostart on Boot / Açılışta Otomatik Başlatma (`systemd --user`)
+Live animations can run automatically in the background as a user service (even surviving USB unplug/replug!):
+```bash
+# Enable autostart with a live animation
+eva7-rgb autostart enable --animate plasma --palette aurora --speed 1.2 --brightness 255
+
+# Or autostart with a custom color gradient / preset
+eva7-rgb autostart enable --preset cyberpunk --brightness 255
+eva7-rgb autostart enable --gradient "#ff0066,#00ffff" --angle 35
+
+# Check status or disable
+eva7-rgb autostart status
+eva7-rgb autostart disable
+```
+You can also enable/disable autostart directly with one click inside `eva7-rgb gui`.
 
 ---
 

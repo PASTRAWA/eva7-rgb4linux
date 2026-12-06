@@ -28,6 +28,14 @@ from .protocol import (
     RGB,
     discover_nodes,
 )
+from .service import (
+    disable_autostart,
+    enable_autostart,
+    format_autostart_summary,
+    is_service_active,
+    is_service_enabled,
+    stop_service_if_running,
+)
 
 CONFIG_DIR = os.path.expanduser("~/.config/eva7-rgb")
 CUSTOM_MAP_PATH = os.path.join(CONFIG_DIR, "custom_keys.json")
@@ -251,6 +259,7 @@ class Eva7Window(Gtk.Window):
         self.connected = False
         self.brightness = 255
         self._active_kind = "static"  # "static" | "anim" | "hw"
+        self._last_static_meta: Dict[str, object] = {"kind": "preset", "name": "cyberpunk"}
         self._syncing_brightness = False
         self._brightness_scales: List[Gtk.Scale] = []
         self.current_frame: Dict[int, RGB] = STATIC_PRESETS["cyberpunk"]["fn"]()
@@ -323,10 +332,24 @@ class Eva7Window(Gtk.Window):
         self.notebook.append_page(self._build_hw_tab(), Gtk.Label(label="Donanım Modları"))
         root.pack_start(self.notebook, True, True, 0)
 
-        # Bottom message bar
+        # Bottom bar: message + systemd autostart controls
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.msg_lbl = Gtk.Label(label="Hazır. Bir renk kombinasyonu veya canlı animasyon seçin.")
         self.msg_lbl.set_xalign(0)
-        root.pack_start(self.msg_lbl, False, False, 0)
+        self.msg_lbl.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
+        bottom.pack_start(self.msg_lbl, True, True, 0)
+
+        self.autostart_btn = Gtk.Button(label="Açılışta Otomatik Başlat (systemd)")
+        self.autostart_btn.set_tooltip_text("Aktif efekt/kombinasyonu kaydeder ve PC açılışında otomatik çalıştırır")
+        self.autostart_btn.connect("clicked", self._on_autostart_enable)
+        bottom.pack_start(self.autostart_btn, False, False, 0)
+
+        self.autostart_off_btn = Gtk.Button(label="Servisi Kapat")
+        self.autostart_off_btn.connect("clicked", self._on_autostart_disable)
+        bottom.pack_start(self.autostart_off_btn, False, False, 0)
+
+        root.pack_start(bottom, False, False, 0)
+        self._refresh_autostart_buttons()
 
     def _build_presets_tab(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -626,6 +649,8 @@ class Eva7Window(Gtk.Window):
 
     def _send_static_frame(self, frame: Dict[int, RGB], save: bool = False, quiet: bool = False):
         self._stop_animation()
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
         self._active_kind = "hw" if save else "static"
         self.current_frame = dict(frame)
         self.canvas.set_frame(self.current_frame)
@@ -648,6 +673,7 @@ class Eva7Window(Gtk.Window):
 
     def _on_preset_clicked(self, _btn, preset_key: str):
         frame = STATIC_PRESETS[preset_key]["fn"]()
+        self._last_static_meta = {"kind": "preset", "name": preset_key}
         self._send_static_frame(frame, save=False)
         self.msg_lbl.set_text(f"Kombinasyon uygulandı: {STATIC_PRESETS[preset_key]['label']}")
 
@@ -655,7 +681,13 @@ class Eva7Window(Gtk.Window):
         cols = [_rgba_to_rgb(self.grad_c1.get_rgba()), _rgba_to_rgb(self.grad_c2.get_rgba())]
         if self.grad_use3.get_active():
             cols.append(_rgba_to_rgb(self.grad_c3.get_rgba()))
-        frame = generate_gradient(cols, angle_deg=self.grad_angle.get_value())
+        angle = self.grad_angle.get_value()
+        self._last_static_meta = {
+            "kind": "gradient",
+            "colors": [rgb_to_hex(c) for c in cols],
+            "angle": angle,
+        }
+        frame = generate_gradient(cols, angle_deg=angle)
         self._send_static_frame(frame, save=False)
         self.msg_lbl.set_text(f"Özel gradyan uygulandı ({', '.join(rgb_to_hex(c) for c in cols)})")
 
@@ -685,6 +717,8 @@ class Eva7Window(Gtk.Window):
 
     def _start_animation(self):
         self._stop_animation()
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
         self._active_kind = "anim"
         self._sync_anim_params()
         self._anim_stop.clear()
@@ -728,6 +762,7 @@ class Eva7Window(Gtk.Window):
     def _on_canvas_paint(self, led: int):
         col = _rgba_to_rgb(self.brush_btn.get_rgba())
         self.painter_frame[led] = col
+        self._last_static_meta = {"kind": "painter"}
         self.current_frame = dict(self.painter_frame)
         self.canvas.set_frame(self.painter_frame)
         self._save_custom_map_local()
@@ -741,11 +776,13 @@ class Eva7Window(Gtk.Window):
     def _on_paint_all(self, _btn):
         col = _rgba_to_rgb(self.brush_btn.get_rgba())
         self.painter_frame = {k.led: col for k in KEYS}
+        self._last_static_meta = {"kind": "painter"}
         self._save_custom_map_local()
         self._send_static_frame(self.painter_frame, save=False)
 
     def _on_paint_clear(self, _btn):
         self.painter_frame = {k.led: (0, 0, 0) for k in KEYS}
+        self._last_static_meta = {"kind": "painter"}
         self._save_custom_map_local()
         self._send_static_frame(self.painter_frame, save=False)
 
@@ -753,11 +790,14 @@ class Eva7Window(Gtk.Window):
         col = _rgba_to_rgb(self.brush_btn.get_rgba())
         for led in ZONES.get(zone_key, set()):
             self.painter_frame[led] = col
+        self._last_static_meta = {"kind": "painter"}
         self._save_custom_map_local()
         self._send_static_frame(self.painter_frame, save=False)
 
     def _on_hw_apply(self, _btn):
         self._stop_animation()
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
         self._active_kind = "hw"
         key = self.hw_combo.get_active_id() or "rotating-storm"
         mode_id = HW_MODES[key]["id"]
@@ -792,6 +832,80 @@ class Eva7Window(Gtk.Window):
             self.msg_lbl.set_text("Klavye fabrika ayarlarına sıfırlandı.")
         except Eva7Error as exc:
             self.msg_lbl.set_text(f"Sıfırlama hatası: {exc}")
+
+    def _refresh_autostart_buttons(self):
+        enabled = is_service_enabled()
+        active = is_service_active()
+        self.autostart_off_btn.set_sensitive(enabled or active)
+        if active:
+            self.autostart_btn.set_label("Açılışta Başlat (Aktif ●)")
+        elif enabled:
+            self.autostart_btn.set_label("Açılışta Başlat (Kayıtlı)")
+        else:
+            self.autostart_btn.set_label("Açılışta Otomatik Başlat (systemd)")
+
+    def _build_current_autostart_config(self) -> Dict[str, object]:
+        page = self.notebook.get_current_page()
+        if self._active_kind == "anim" or page == 1:
+            pal_id = self.pal_combo.get_active_id() or "cyberpunk"
+            cfg: Dict[str, object] = {
+                "kind": "animate",
+                "effect": self.anim_combo.get_active_id() or "wave",
+                "speed": round(self.anim_speed.get_value(), 2),
+                "brightness": self.brightness,
+                "fps": 28,
+            }
+            if pal_id == "__custom__":
+                cfg["colors"] = [
+                    rgb_to_hex(_rgba_to_rgb(self.anim_c1.get_rgba())),
+                    rgb_to_hex(_rgba_to_rgb(self.anim_c2.get_rgba())),
+                    rgb_to_hex(_rgba_to_rgb(self.anim_c3.get_rgba())),
+                ]
+            else:
+                cfg["palette"] = pal_id
+            return cfg
+
+        if self._active_kind == "hw" or page == 3:
+            return {
+                "kind": "hw",
+                "mode": self.hw_combo.get_active_id() or "rotating-storm",
+                "color": rgb_to_hex(_rgba_to_rgb(self.hw_color.get_rgba())),
+                "speed": int(self.hw_speed.get_value()),
+                "direction": int(self.hw_dir.get_active_id() or "0"),
+                "colorful": self.hw_colorful.get_active(),
+                "brightness": self.brightness,
+            }
+
+        if page == 2 or self._last_static_meta.get("kind") == "painter":
+            return {
+                "kind": "painter",
+                "keys": {str(k): list(v) for k, v in self.painter_frame.items()},
+                "brightness": self.brightness,
+            }
+
+        cfg = dict(self._last_static_meta)
+        cfg["brightness"] = self.brightness
+        return cfg
+
+    def _on_autostart_enable(self, _btn):
+        cfg = self._build_current_autostart_config()
+        # Release our hidraw handles so the systemd daemon owns the device cleanly
+        self._stop_animation()
+        with self._hw_lock:
+            self.kb.close()
+        try:
+            enable_autostart(cfg)
+            self._refresh_autostart_buttons()
+            self.msg_lbl.set_text(f"systemd servisi başlatıldı: {format_autostart_summary(cfg)}")
+        except Exception as exc:
+            self.msg_lbl.set_text(f"Servis hatası: {exc}")
+            self._try_connect()
+
+    def _on_autostart_disable(self, _btn):
+        disable_autostart()
+        self._refresh_autostart_buttons()
+        self._try_connect()
+        self.msg_lbl.set_text("Otomatik başlatma servisi kapatıldı.")
 
     def _on_destroy(self, _w):
         self._stop_animation()

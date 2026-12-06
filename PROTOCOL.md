@@ -61,3 +61,10 @@ Sent as 8 packets (`chunk = 0..7`):
 ```
 - `offset = chunk * 60`
 - `length = 0x3C` (60) for `chunk = 0..6`, `0x1E` (30) for `chunk = 7`.
+
+## 2.4 GHz Wireless Dongle (`1a2c:7fff`) Notes
+
+Although `DeviceDriver.exe` includes generic `Usage Page 0xFF01` enumeration and `config.xml` contains a commented-out `<mode value="2" desc="2.4G-TYPE_A" vid="1A2C" pid="7FFF">` entry, live hardware testing against `/dev/hidraw2` (`1a2c:7fff`, Interface 2, `0xFF01:0x01`) confirmed that the dongle firmware does **not** forward RGB control packets (`0x88`, `0x89`, `0x8B`, `0xF0/0xF1`, `bb aa 99 88`, or `aa 55 cc 33` via Interrupt OUT, EP0 `SET_REPORT`, or Feature reports) over the 2.4 GHz RF link.
+
+**Wireless workaround:** Connect via USB, save any custom per-key theme or gradient to onboard flash (`eva7-rgb preset <name> --save` / Mode 11 `0x8B`), then unplug and switch to 2.4 GHz or Bluetooth — the keyboard retains and displays the saved theme wirelessly.
+

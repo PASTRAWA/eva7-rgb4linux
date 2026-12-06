@@ -23,6 +23,19 @@ from .protocol import (
     RGB,
     discover_nodes,
 )
+from .service import (
+    AUTOSTART_CONFIG_PATH,
+    SERVICE_NAME,
+    SERVICE_PATH,
+    disable_autostart,
+    enable_autostart,
+    format_autostart_summary,
+    is_service_active,
+    is_service_enabled,
+    load_autostart_config,
+    run_daemon,
+    stop_service_if_running,
+)
 
 
 def _check_rw(path: str) -> str:
@@ -67,6 +80,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
 
 def _apply_frame(frame: Dict[int, RGB], brightness: int, save: bool) -> None:
+    stop_service_if_running()
     with Eva7Keyboard() as kb:
         if save:
             kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
@@ -119,6 +133,7 @@ def cmd_hw(args: argparse.Namespace) -> int:
         return 2
 
     color = parse_hex_color(args.color)
+    stop_service_if_running()
     with Eva7Keyboard() as kb:
         kb.set_hw_mode(
             mode_id=mode_id,
@@ -149,6 +164,7 @@ def cmd_animate(args: argparse.Namespace) -> int:
     engine = AnimationEngine(effect=args.effect, palette=palette, speed=args.speed)
     interval = 1.0 / max(1, min(60, args.fps))
     running = True
+    stop_service_if_running()
 
     def _stop(_sig, _frame):
         nonlocal running
@@ -176,10 +192,106 @@ def cmd_animate(args: argparse.Namespace) -> int:
 
 
 def cmd_reset(_args: argparse.Namespace) -> int:
+    stop_service_if_running()
     with Eva7Keyboard() as kb:
         kb.factory_reset()
     print("Klavye fabrika ayarlarına sıfırlandı.")
     return 0
+
+
+def cmd_daemon(_args: argparse.Namespace) -> int:
+    return run_daemon()
+
+
+def cmd_autostart(args: argparse.Namespace) -> int:
+    action = args.autostart_action
+    if action == "status":
+        cfg = load_autostart_config()
+        enabled = "ETKİN" if is_service_enabled() else "KAPALI"
+        active = "ÇALIŞIYOR" if is_service_active() else "DURMUŞ"
+        print(f"systemd servisi ({SERVICE_NAME}): {enabled} | Durum: {active}")
+        print(f"  Servis dosyası: {SERVICE_PATH}")
+        print(f"  Ayar dosyası  : {AUTOSTART_CONFIG_PATH}")
+        print(f"  Kayıtlı mod   : {format_autostart_summary(cfg)}")
+        return 0
+
+    if action == "disable":
+        disable_autostart()
+        print(f"Otomatik başlatma devre dışı bırakıldı ve {SERVICE_NAME} durduruldu.")
+        return 0
+
+    if action == "enable":
+        cfg: Dict[str, object]
+        if args.animate:
+            if args.animate not in ANIMATIONS:
+                print(f"Bilinmeyen animasyon: {args.animate}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "animate",
+                "effect": args.animate,
+                "speed": args.speed,
+                "brightness": args.brightness,
+                "fps": args.fps,
+            }
+            if args.colors:
+                cfg["colors"] = [c.strip() for c in args.colors.split(",") if c.strip()]
+            else:
+                if args.palette.lower() not in PALETTES:
+                    print(f"Bilinmeyen palet: {args.palette}", file=sys.stderr)
+                    return 2
+                cfg["palette"] = args.palette.lower()
+        elif args.preset:
+            if args.preset.lower() not in STATIC_PRESETS:
+                print(f"Bilinmeyen preset: {args.preset}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "preset",
+                "name": args.preset.lower(),
+                "brightness": args.brightness,
+                "save_flash": args.save_flash,
+            }
+        elif args.gradient:
+            cols = [c.strip() for c in args.gradient.split(",") if c.strip()]
+            for c in cols:
+                parse_hex_color(c)
+            if len(cols) < 2:
+                print("En az 2 renk girin, örnek: '#ff0066,#00ffff'", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "gradient",
+                "colors": cols,
+                "angle": args.angle,
+                "brightness": args.brightness,
+                "save_flash": args.save_flash,
+            }
+        elif args.hw:
+            parse_hex_color(args.color)
+            cfg = {
+                "kind": "hw",
+                "mode": args.hw.lower(),
+                "color": args.color,
+                "speed": int(args.hw_speed),
+                "direction": args.direction,
+                "colorful": args.colorful,
+                "brightness": args.brightness,
+            }
+        else:
+            existing = load_autostart_config()
+            if not existing:
+                print(
+                    "Bir mod belirtin (--animate, --preset, --gradient veya --hw), "
+                    "örnek: eva7-rgb autostart enable --animate plasma --palette aurora",
+                    file=sys.stderr,
+                )
+                return 2
+            cfg = existing
+
+        unit_path = enable_autostart(cfg)
+        print(f"Otomatik başlatma etkinleştirildi ve başlatıldı ({unit_path})!")
+        print(f"  Aktif ayar: {format_autostart_summary(cfg)}")
+        return 0
+
+    return 2
 
 
 def cmd_gui(_args: argparse.Namespace) -> int:
@@ -198,7 +310,30 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="Klavye bağlantı ve hidraw izin durumunu göster").set_defaults(func=cmd_status)
     sub.add_parser("list", help="Tüm hazır renk kombinasyonlarını, animasyonları ve modları listele").set_defaults(func=cmd_list)
     sub.add_parser("gui", help="Grafik arayüzü (GTK3) başlat").set_defaults(func=cmd_gui)
+    sub.add_parser("daemon", help="Otomatik başlatma arka plan servisini çalıştır (systemd kullanır)").set_defaults(func=cmd_daemon)
     sub.add_parser("reset", help="Klavyeyi fabrika aydınlatma ayarlarına sıfırla").set_defaults(func=cmd_reset)
+
+    sauto = sub.add_parser("autostart", help="systemd --user ile açılışta otomatik başlatma ayarları")
+    asub = sauto.add_subparsers(dest="autostart_action", required=True)
+    asub.add_parser("status", help="Otomatik başlatma servis durumunu göster").set_defaults(func=cmd_autostart)
+    asub.add_parser("disable", help="Otomatik başlatmayı kapat ve servisi durdur").set_defaults(func=cmd_autostart)
+    aen = asub.add_parser("enable", help="Seçili efekti/modu açılışta otomatik başlayacak şekilde etkinleştir")
+    aen.add_argument("--animate", choices=list(ANIMATIONS.keys()), help="Otomatik başlatılacak canlı animasyon")
+    aen.add_argument("--palette", default="cyberpunk", help="Animasyon paleti (varsayılan: cyberpunk)")
+    aen.add_argument("--colors", help="Animasyon için özel virgüllü renkler (örn: '#ff0066,#00ffff')")
+    aen.add_argument("--speed", type=float, default=1.0, help="Animasyon hızı (varsayılan: 1.0)")
+    aen.add_argument("--fps", type=int, default=28, help="Animasyon FPS (varsayılan: 28)")
+    aen.add_argument("--preset", help="Otomatik başlatılacak hazır renk kombinasyonu")
+    aen.add_argument("--gradient", help="Otomatik başlatılacak özel gradyan ('#c1,#c2')")
+    aen.add_argument("--angle", type=float, default=0.0, help="Gradyan açısı (varsayılan: 0)")
+    aen.add_argument("--save-flash", action="store_true", help="Statik modu flash'a da yaz")
+    aen.add_argument("--hw", help="Otomatik başlatılacak dahili donanım modu")
+    aen.add_argument("--color", default="#00d4ff", help="Donanım modu rengi (#RRGGBB)")
+    aen.add_argument("--hw-speed", type=int, default=4, help="Donanım modu hızı (0-5)")
+    aen.add_argument("--direction", type=int, default=0, help="Donanım modu yönü (0-3)")
+    aen.add_argument("--colorful", action="store_true", help="Donanım modu colorful bayrağı")
+    aen.add_argument("--brightness", type=int, default=255, help="Parlaklık 0-255 (varsayılan: 255)")
+    aen.set_defaults(func=cmd_autostart)
 
     sp = sub.add_parser("preset", help="Özel renk kombinasyonu uygula")
     sp.add_argument("name", help="Preset adı (örn: cyberpunk, vaporwave, gamer-fps, ice-fire)")
@@ -250,6 +385,6 @@ def main(argv: List[str] = None) -> int:
         return 0
     try:
         return args.func(args)
-    except (Eva7Error, ValueError) as exc:
+    except (Eva7Error, ValueError, RuntimeError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 1
