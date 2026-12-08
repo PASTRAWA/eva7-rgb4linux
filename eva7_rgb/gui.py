@@ -12,6 +12,13 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
+from .audio import (
+    AUDIO_MODES,
+    AUDIO_SOURCES,
+    AudioCaptureError,
+    AudioVisualizerEngine,
+    PipeWireAudioCapture,
+)
 from .effects import (
     ANIMATIONS,
     PALETTES,
@@ -274,6 +281,9 @@ class Eva7Window(Gtk.Window):
         self._anim_thread: Optional[threading.Thread] = None
         self._anim_engine = AnimationEngine("wave", PALETTES["cyberpunk"], speed=1.0)
         self._anim_lock = threading.Lock()
+        self._audio_engine = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.0)
+        self._audio_lock = threading.Lock()
+        self._audio_capture: Optional[PipeWireAudioCapture] = None
         self._hw_lock = threading.Lock()
 
         self._apply_css()
@@ -336,6 +346,7 @@ class Eva7Window(Gtk.Window):
         self.notebook.append_page(self._build_anim_tab(), Gtk.Label(label="Canlı Animasyonlar"))
         self.notebook.append_page(self._build_painter_tab(), Gtk.Label(label="Tuş Bazlı Boyama"))
         self.notebook.append_page(self._build_hw_tab(), Gtk.Label(label="Donanım Modları"))
+        self.notebook.append_page(self._build_audio_tab(), Gtk.Label(label="Müzik / Ses (PipeWire)"))
         root.pack_start(self.notebook, True, True, 0)
 
         # Bottom bar: message + systemd autostart controls
@@ -573,6 +584,73 @@ class Eva7Window(Gtk.Window):
 
         return box
 
+    def _build_audio_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(12)
+
+        grid = Gtk.Grid(column_spacing=12, row_spacing=10)
+        box.pack_start(grid, False, False, 0)
+
+        grid.attach(Gtk.Label(label="Görselleştirme:", xalign=0), 0, 0, 1, 1)
+        self.audio_mode_combo = Gtk.ComboBoxText()
+        for key, meta in AUDIO_MODES.items():
+            self.audio_mode_combo.append(key, meta["label"])
+        self.audio_mode_combo.set_active_id("spectrum")
+        self.audio_mode_combo.connect("changed", self._sync_audio_params)
+        grid.attach(self.audio_mode_combo, 1, 0, 2, 1)
+
+        grid.attach(Gtk.Label(label="Ses Kaynağı:", xalign=0), 0, 1, 1, 1)
+        self.audio_src_combo = Gtk.ComboBoxText()
+        for key, meta in AUDIO_SOURCES.items():
+            self.audio_src_combo.append(key, meta["label"])
+        self.audio_src_combo.set_active_id("system")
+        self.audio_src_combo.connect("changed", self._on_audio_source_changed)
+        grid.attach(self.audio_src_combo, 1, 1, 2, 1)
+
+        grid.attach(Gtk.Label(label="Renk Paleti:", xalign=0), 0, 2, 1, 1)
+        self.audio_pal_combo = Gtk.ComboBoxText()
+        self.audio_pal_combo.append("__custom__", "Özel Seçtiğim Renkler (Aşağıdaki 3 Renk)")
+        for name in PALETTES:
+            self.audio_pal_combo.append(name, name.capitalize())
+        self.audio_pal_combo.set_active_id("cyberpunk")
+        self.audio_pal_combo.connect("changed", self._sync_audio_params)
+        grid.attach(self.audio_pal_combo, 1, 2, 2, 1)
+
+        grid.attach(Gtk.Label(label="Özel Renkler:", xalign=0), 0, 3, 1, 1)
+        cbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.audio_c1 = Gtk.ColorButton.new_with_rgba(_rgb_to_rgba((0, 255, 140)))
+        self.audio_c2 = Gtk.ColorButton.new_with_rgba(_rgb_to_rgba((0, 180, 255)))
+        self.audio_c3 = Gtk.ColorButton.new_with_rgba(_rgb_to_rgba((255, 0, 140)))
+        for cb in (self.audio_c1, self.audio_c2, self.audio_c3):
+            cb.connect("color-set", self._on_custom_audio_color)
+            cbox.pack_start(cb, False, False, 0)
+        grid.attach(cbox, 1, 3, 2, 1)
+
+        grid.attach(Gtk.Label(label="Hassasiyet:", xalign=0), 0, 4, 1, 1)
+        self.audio_sens = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.3, 3.0, 0.1)
+        self.audio_sens.set_value(1.0)
+        self.audio_sens.set_hexpand(True)
+        self.audio_sens.connect("value-changed", self._sync_audio_params)
+        grid.attach(self.audio_sens, 1, 4, 2, 1)
+
+        grid.attach(Gtk.Label(label="Parlaklık:", xalign=0), 0, 5, 1, 1)
+        self.audio_bright = self._make_brightness_scale()
+        self.audio_bright.set_hexpand(True)
+        grid.attach(self.audio_bright, 1, 5, 2, 1)
+
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.start_audio_btn = Gtk.Button(label="Müzik / Ses Modunu Başlat")
+        self.start_audio_btn.get_style_context().add_class("suggested-action")
+        self.start_audio_btn.connect("clicked", lambda _b: self._start_audio())
+        btn_row.pack_start(self.start_audio_btn, False, False, 0)
+
+        self.stop_audio_btn = Gtk.Button(label="Durdur")
+        self.stop_audio_btn.connect("clicked", self._on_stop_anim_clicked)
+        btn_row.pack_start(self.stop_audio_btn, False, False, 0)
+        box.pack_start(btn_row, False, False, 0)
+
+        return box
+
     # --- Device management ---
 
     def _try_connect(self):
@@ -634,9 +712,9 @@ class Eva7Window(Gtk.Window):
         if not self.connected:
             return
 
-        if self._active_kind == "anim":
+        if self._active_kind in ("anim", "audio"):
             if self._anim_thread and self._anim_thread.is_alive():
-                # Running GUI animation thread reads self.brightness on every frame
+                # Running GUI worker thread reads self.brightness on every frame
                 return
             if is_service_active():
                 reload_service(self._build_current_autostart_config())
@@ -771,7 +849,98 @@ class Eva7Window(Gtk.Window):
     def _stop_animation(self):
         if self._anim_thread and self._anim_thread.is_alive():
             self._anim_stop.set()
-            self._anim_thread.join(timeout=0.5)
+            self._anim_thread.join(timeout=0.7)
+        if self._audio_capture is not None:
+            self._audio_capture.stop()
+            self._audio_capture = None
+
+    def _on_custom_audio_color(self, _btn):
+        self.audio_pal_combo.set_active_id("__custom__")
+        self._sync_audio_params()
+
+    def _on_audio_source_changed(self, *_args):
+        if self._active_kind == "audio" and self._anim_thread and self._anim_thread.is_alive():
+            self._start_audio()
+        elif self._active_kind == "audio" and is_service_active():
+            reload_service(self._build_current_autostart_config())
+
+    def _sync_audio_params(self, *_args):
+        mode = self.audio_mode_combo.get_active_id() or "spectrum"
+        pal_id = self.audio_pal_combo.get_active_id() or "cyberpunk"
+        if pal_id == "__custom__":
+            pal = [
+                _rgba_to_rgb(self.audio_c1.get_rgba()),
+                _rgba_to_rgb(self.audio_c2.get_rgba()),
+                _rgba_to_rgb(self.audio_c3.get_rgba()),
+            ]
+        else:
+            pal = list(PALETTES.get(pal_id, PALETTES["cyberpunk"]))
+        sens = self.audio_sens.get_value()
+        with self._audio_lock:
+            self._audio_engine.mode = mode
+            self._audio_engine.palette = pal
+            self._audio_engine.sensitivity = sens
+        if self._active_kind == "audio" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
+
+    def _start_audio(self):
+        self._stop_animation()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "audio"
+        self._sync_audio_params()
+        self._anim_stop.clear()
+
+        src = self.audio_src_combo.get_active_id() or "system"
+        cap = PipeWireAudioCapture(source=src)
+        try:
+            cap.start()
+        except AudioCaptureError as exc:
+            self.msg_lbl.set_text(f"Ses hatası: {exc}")
+            return
+        self._audio_capture = cap
+
+        def worker():
+            t0 = time.monotonic()
+            if self.connected:
+                try:
+                    with self._hw_lock:
+                        self.kb.enter_streaming_mode()
+                except Eva7Error as exc:
+                    GLib.idle_add(self.msg_lbl.set_text, f"Streaming başlatılamadı: {exc}")
+                    cap.stop()
+                    return
+
+            try:
+                while not self._anim_stop.is_set():
+                    if cap.error:
+                        GLib.idle_add(self.msg_lbl.set_text, f"PipeWire hatası: {cap.error}")
+                        break
+                    tick = time.monotonic()
+                    samples = cap.get_samples()
+                    with self._audio_lock:
+                        frame = self._audio_engine.render(samples, tick - t0)
+                    self.current_frame = frame
+                    GLib.idle_add(self.canvas.set_frame, frame)
+                    if self.connected:
+                        try:
+                            with self._hw_lock:
+                                self.kb.stream_frame(frame, brightness=self.brightness)
+                        except Eva7Error as exc:
+                            GLib.idle_add(self.msg_lbl.set_text, f"Akış kesildi: {exc}")
+                            break
+                    dt = time.monotonic() - tick
+                    if dt < 0.033:
+                        self._anim_stop.wait(0.033 - dt)
+            finally:
+                cap.stop()
+
+        self._anim_thread = threading.Thread(target=worker, daemon=True)
+        self._anim_thread.start()
+        self.msg_lbl.set_text(
+            f"PipeWire ses modu aktif: {AUDIO_MODES[self._audio_engine.mode]['label']} ({AUDIO_SOURCES[src]['label']})"
+        )
 
     def _on_stop_anim_clicked(self, _btn):
         self._stop_animation()
@@ -869,6 +1038,26 @@ class Eva7Window(Gtk.Window):
 
     def _build_current_autostart_config(self) -> Dict[str, object]:
         page = self.notebook.get_current_page()
+        if self._active_kind == "audio" or page == 4:
+            pal_id = self.audio_pal_combo.get_active_id() or "cyberpunk"
+            cfg: Dict[str, object] = {
+                "kind": "audio",
+                "mode": self.audio_mode_combo.get_active_id() or "spectrum",
+                "source": self.audio_src_combo.get_active_id() or "system",
+                "sensitivity": round(self.audio_sens.get_value(), 2),
+                "brightness": self.brightness,
+                "fps": 30,
+            }
+            if pal_id == "__custom__":
+                cfg["colors"] = [
+                    rgb_to_hex(_rgba_to_rgb(self.audio_c1.get_rgba())),
+                    rgb_to_hex(_rgba_to_rgb(self.audio_c2.get_rgba())),
+                    rgb_to_hex(_rgba_to_rgb(self.audio_c3.get_rgba())),
+                ]
+            else:
+                cfg["palette"] = pal_id
+            return cfg
+
         if self._active_kind == "anim" or page == 1:
             pal_id = self.pal_combo.get_active_id() or "cyberpunk"
             cfg: Dict[str, object] = {
@@ -965,6 +1154,28 @@ class Eva7Window(Gtk.Window):
             self.anim_speed.set_value(float(cfg.get("speed", 1.0)))
             self._sync_anim_params()
             self.notebook.set_current_page(1)
+        elif kind == "audio":
+            self._active_kind = "audio"
+            mode = str(cfg.get("mode", "spectrum"))
+            if mode in AUDIO_MODES:
+                self.audio_mode_combo.set_active_id(mode)
+            src = str(cfg.get("source", "system"))
+            if src in AUDIO_SOURCES:
+                self.audio_src_combo.set_active_id(src)
+            if cfg.get("colors"):
+                cols = cfg["colors"]
+                self.audio_pal_combo.set_active_id("__custom__")
+                for idx, btn in enumerate((self.audio_c1, self.audio_c2, self.audio_c3)):
+                    if idx < len(cols):
+                        try:
+                            btn.set_rgba(_rgb_to_rgba(parse_hex_color(cols[idx])))
+                        except ValueError:
+                            pass
+            elif cfg.get("palette") in PALETTES:
+                self.audio_pal_combo.set_active_id(str(cfg["palette"]))
+            self.audio_sens.set_value(float(cfg.get("sensitivity", 1.0)))
+            self._sync_audio_params()
+            self.notebook.set_current_page(4)
         elif kind == "hw":
             self._active_kind = "hw"
             if str(cfg.get("mode", "")) in HW_MODES:
@@ -992,8 +1203,8 @@ class Eva7Window(Gtk.Window):
             }
 
     def _on_destroy(self, _w):
-        was_anim_running = (
-            self._active_kind == "anim"
+        was_live_running = (
+            self._active_kind in ("anim", "audio")
             and self._anim_thread is not None
             and self._anim_thread.is_alive()
         )
@@ -1004,8 +1215,8 @@ class Eva7Window(Gtk.Window):
         with self._hw_lock:
             self.kb.close()
 
-        # Seamlessly hand off to systemd daemon so chosen animations/modes keep running after closing GUI!
-        if not self._user_stopped and (was_anim_running or (autostart_on and not is_service_active())):
+        # Seamlessly hand off to systemd daemon so chosen animations/audio modes keep running after closing GUI!
+        if not self._user_stopped and (was_live_running or (autostart_on and not is_service_active())):
             try:
                 cfg = self._build_current_autostart_config()
                 start_service(cfg)

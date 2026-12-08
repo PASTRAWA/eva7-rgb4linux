@@ -1,6 +1,15 @@
 """Unit tests for the GamePower EVA 7 Linux RGB driver (no hardware required)."""
 
+import math
 import unittest
+
+from eva7_rgb.audio import (
+    AUDIO_MODES,
+    FFT_SIZE,
+    SAMPLE_RATE,
+    AudioVisualizerEngine,
+    build_capture_command,
+)
 
 from eva7_rgb.effects import (
     ANIMATIONS,
@@ -104,6 +113,41 @@ class TestService(unittest.TestCase):
         s = format_autostart_summary({"kind": "animate", "effect": "plasma", "palette": "aurora", "speed": 1.2, "brightness": 255})
         self.assertIn("plasma", s)
         self.assertIn("aurora", s)
+        s2 = format_autostart_summary({"kind": "audio", "mode": "spectrum", "source": "system", "palette": "cyberpunk", "sensitivity": 1.2, "brightness": 255})
+        self.assertIn("spectrum", s2)
+        self.assertIn("system", s2)
+
+
+class TestAudioVisualizer(unittest.TestCase):
+    def test_build_capture_command(self):
+        cmd_sys = build_capture_command("system")
+        self.assertTrue(len(cmd_sys) >= 3)
+        cmd_mic = build_capture_command("mic")
+        self.assertTrue(len(cmd_mic) >= 3)
+
+    def test_fft_distinguishes_bass_from_treble(self):
+        eng = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.5)
+        bass_wave = [0.7 * math.sin(2.0 * math.pi * 100.0 * i / SAMPLE_RATE) for i in range(FFT_SIZE)]
+        bands_bass, rms_bass, bass_val = eng.analyze(bass_wave)
+        self.assertGreater(rms_bass, 0.2)
+        self.assertGreater(bass_val, bands_bass[-1])
+
+        eng2 = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.5)
+        treble_wave = [0.7 * math.sin(2.0 * math.pi * 6000.0 * i / SAMPLE_RATE) for i in range(FFT_SIZE)]
+        bands_treble, _, bass_val2 = eng2.analyze(treble_wave)
+        self.assertGreater(max(bands_treble[-4:]), bass_val2)
+
+    def test_all_audio_modes_render_88_keys(self):
+        signal_wave = [0.5 * math.sin(2.0 * math.pi * 180.0 * i / SAMPLE_RATE) for i in range(FFT_SIZE)]
+        silence = [0.0] * FFT_SIZE
+        for mode in AUDIO_MODES:
+            eng = AudioVisualizerEngine(mode, PALETTES["aurora"], sensitivity=1.2)
+            for idx, buf in enumerate((silence, signal_wave, signal_wave, silence)):
+                frame = eng.render(buf, idx * 0.033)
+                self.assertEqual(len(frame), 88, f"Audio mode {mode} missing keys")
+                for led, (r, g, b) in frame.items():
+                    self.assertIn(led, KEYS_BY_LED)
+                    self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
 
 
 if __name__ == "__main__":

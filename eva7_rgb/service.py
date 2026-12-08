@@ -8,6 +8,12 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
+from .audio import (
+    AUDIO_MODES,
+    AudioCaptureError,
+    AudioVisualizerEngine,
+    PipeWireAudioCapture,
+)
 from .effects import (
     ANIMATIONS,
     PALETTES,
@@ -241,6 +247,37 @@ def run_daemon() -> int:
                     if elapsed < interval:
                         time.sleep(interval - elapsed)
 
+            elif kind == "audio":
+                mode = str(cfg.get("mode", "spectrum"))
+                if mode not in AUDIO_MODES:
+                    mode = "spectrum"
+                source = str(cfg.get("source", "system"))
+                device = cfg.get("device")
+                raw_cols = cfg.get("colors")
+                if raw_cols:
+                    palette = _resolve_colors(raw_cols)
+                else:
+                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                sensitivity = float(cfg.get("sensitivity", 1.0))
+                fps = max(1, min(60, int(cfg.get("fps", 30))))
+                interval = 1.0 / fps
+
+                engine = AudioVisualizerEngine(mode=mode, palette=palette, sensitivity=sensitivity)
+                kb.enter_streaming_mode()
+                t0 = time.monotonic()
+
+                with PipeWireAudioCapture(source=source, device=device) as cap:
+                    while running and not reload_flag:
+                        if cap.error:
+                            raise AudioCaptureError(cap.error)
+                        tick = time.monotonic()
+                        frame = engine.render(cap.get_samples(), tick - t0)
+                        kb.stream_frame(frame, brightness=brightness)
+                        elapsed = time.monotonic() - tick
+                        if elapsed < interval:
+                            time.sleep(interval - elapsed)
+
             elif kind == "hw":
                 mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
                 if mode_raw in HW_MODES:
@@ -276,7 +313,7 @@ def run_daemon() -> int:
                         break
                     time.sleep(2.0)
 
-        except (Eva7Error, OSError) as exc:
+        except (Eva7Error, AudioCaptureError, OSError) as exc:
             # Keyboard unplugged or busy; wait and retry seamlessly
             print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
             time.sleep(2.0)
@@ -296,6 +333,14 @@ def format_autostart_summary(cfg: Optional[Dict[str, Any]]) -> str:
             c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
         )
         return f"Canlı Animasyon: {cfg.get('effect')} | palet={pal} | hız={cfg.get('speed', 1.0)} | parlaklık={bright}"
+    if kind == "audio":
+        pal = cfg.get("palette") or ",".join(
+            c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
+        )
+        return (
+            f"Ses/Müzik ({cfg.get('source', 'system')}): {cfg.get('mode', 'spectrum')} | "
+            f"palet={pal} | hassasiyet={cfg.get('sensitivity', 1.0)} | parlaklık={bright}"
+        )
     if kind == "preset":
         return f"Renk Kombinasyonu: {cfg.get('name')} | parlaklık={bright}"
     if kind == "gradient":

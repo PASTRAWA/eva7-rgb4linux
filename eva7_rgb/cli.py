@@ -7,6 +7,13 @@ import sys
 import time
 from typing import Dict, List
 
+from .audio import (
+    AUDIO_MODES,
+    AUDIO_SOURCES,
+    AudioCaptureError,
+    AudioVisualizerEngine,
+    PipeWireAudioCapture,
+)
 from .effects import (
     ANIMATIONS,
     PALETTES,
@@ -68,6 +75,10 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
     print("\nCanlı Animasyonlar (eva7-rgb animate <efekt> --palette <palet>):")
     for name, meta in ANIMATIONS.items():
+        print(f"  {name:16s} - {meta['label']}")
+
+    print("\nSes & Müzik Modları (eva7-rgb audio <mod> [--source system|mic]):")
+    for name, meta in AUDIO_MODES.items():
         print(f"  {name:16s} - {meta['label']}")
 
     print("\nHazır Renk Paletleri (--palette):")
@@ -191,6 +202,54 @@ def cmd_animate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audio(args: argparse.Namespace) -> int:
+    if args.mode not in AUDIO_MODES:
+        print(f"Bilinmeyen ses modu: {args.mode}. 'eva7-rgb list' ile kontrol edin.", file=sys.stderr)
+        return 2
+
+    if args.colors:
+        palette: List[RGB] = [parse_hex_color(c) for c in args.colors.split(",") if c.strip()]
+    else:
+        pal_name = args.palette.lower()
+        if pal_name not in PALETTES:
+            print(f"Bilinmeyen palet: {pal_name}. Paletler: {', '.join(PALETTES)}", file=sys.stderr)
+            return 2
+        palette = list(PALETTES[pal_name])
+
+    engine = AudioVisualizerEngine(mode=args.mode, palette=palette, sensitivity=args.sensitivity)
+    interval = 1.0 / max(1, min(60, args.fps))
+    running = True
+    stop_service_if_running()
+
+    def _stop(_sig, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    print(
+        f"Ses/Müzik modu çalışıyor: {args.mode} | kaynak={args.source} | "
+        f"hassasiyet={args.sensitivity} | parlaklık={args.brightness} | {args.fps} FPS "
+        "(Durdurmak için Ctrl+C)"
+    )
+    t0 = time.monotonic()
+    with PipeWireAudioCapture(source=args.source, device=args.device) as cap:
+        with Eva7Keyboard() as kb:
+            kb.enter_streaming_mode()
+            while running:
+                if cap.error:
+                    raise AudioCaptureError(cap.error)
+                tick = time.monotonic()
+                frame = engine.render(cap.get_samples(), tick - t0)
+                kb.stream_frame(frame, brightness=args.brightness)
+                elapsed = time.monotonic() - tick
+                if elapsed < interval:
+                    time.sleep(interval - elapsed)
+    print("\nSes/Müzik modu durduruldu.")
+    return 0
+
+
 def cmd_reset(_args: argparse.Namespace) -> int:
     stop_service_if_running()
     with Eva7Keyboard() as kb:
@@ -233,6 +292,27 @@ def cmd_autostart(args: argparse.Namespace) -> int:
                 "brightness": args.brightness,
                 "fps": args.fps,
             }
+            if args.colors:
+                cfg["colors"] = [c.strip() for c in args.colors.split(",") if c.strip()]
+            else:
+                if args.palette.lower() not in PALETTES:
+                    print(f"Bilinmeyen palet: {args.palette}", file=sys.stderr)
+                    return 2
+                cfg["palette"] = args.palette.lower()
+        elif args.audio:
+            if args.audio not in AUDIO_MODES:
+                print(f"Bilinmeyen ses modu: {args.audio}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "audio",
+                "mode": args.audio,
+                "source": args.source,
+                "sensitivity": args.sensitivity,
+                "brightness": args.brightness,
+                "fps": args.fps,
+            }
+            if args.device:
+                cfg["device"] = args.device
             if args.colors:
                 cfg["colors"] = [c.strip() for c in args.colors.split(",") if c.strip()]
             else:
@@ -319,6 +399,10 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("disable", help="Otomatik başlatmayı kapat ve servisi durdur").set_defaults(func=cmd_autostart)
     aen = asub.add_parser("enable", help="Seçili efekti/modu açılışta otomatik başlayacak şekilde etkinleştir")
     aen.add_argument("--animate", choices=list(ANIMATIONS.keys()), help="Otomatik başlatılacak canlı animasyon")
+    aen.add_argument("--audio", choices=list(AUDIO_MODES.keys()), help="Otomatik başlatılacak ses/müzik modu")
+    aen.add_argument("--source", choices=list(AUDIO_SOURCES.keys()), default="system", help="Ses kaynağı: system veya mic")
+    aen.add_argument("--device", help="Özel PipeWire/PulseAudio cihaz adı")
+    aen.add_argument("--sensitivity", type=float, default=1.0, help="Ses hassasiyeti (varsayılan: 1.0)")
     aen.add_argument("--palette", default="cyberpunk", help="Animasyon paleti (varsayılan: cyberpunk)")
     aen.add_argument("--colors", help="Animasyon için özel virgüllü renkler (örn: '#ff0066,#00ffff')")
     aen.add_argument("--speed", type=float, default=1.0, help="Animasyon hızı (varsayılan: 1.0)")
@@ -365,6 +449,17 @@ def build_parser() -> argparse.ArgumentParser:
     sa.add_argument("--fps", type=int, default=28, help="Saniyedeki kare sayısı (varsayılan: 28)")
     sa.set_defaults(func=cmd_animate)
 
+    sm = sub.add_parser("audio", help="PipeWire ses ve müziğe duyarlı canlı RGB modu")
+    sm.add_argument("mode", nargs="?", default="spectrum", choices=list(AUDIO_MODES.keys()), help="Görselleştirme modu (varsayılan: spectrum)")
+    sm.add_argument("--source", choices=list(AUDIO_SOURCES.keys()), default="system", help="Ses kaynağı: system (müzik) veya mic (mikrofon)")
+    sm.add_argument("--device", help="Özel PipeWire/PulseAudio cihaz adı (opsiyonel)")
+    sm.add_argument("--palette", default="cyberpunk", help="Hazır palet adı (varsayılan: cyberpunk)")
+    sm.add_argument("--colors", help="Özel virgüllü renkler (örn: '#ff0055,#00ffcc')")
+    sm.add_argument("--sensitivity", type=float, default=1.0, help="Hassasiyet 0.3-3.0 (varsayılan: 1.0)")
+    sm.add_argument("--brightness", type=int, default=255, help="Parlaklık 0-255 (varsayılan: 255)")
+    sm.add_argument("--fps", type=int, default=30, help="Saniyedeki kare sayısı (varsayılan: 30)")
+    sm.set_defaults(func=cmd_audio)
+
     sh = sub.add_parser("hw", help="Klavyenin dahili donanım modunu seç (0x88/0x89)")
     sh.add_argument("mode", help="Mod adı veya ID (örn: always-on, rotating-storm, spectrum, 1..11)")
     sh.add_argument("--color", default="#00d4ff", help="Renk (#RRGGBB)")
@@ -385,6 +480,6 @@ def main(argv: List[str] = None) -> int:
         return 0
     try:
         return args.func(args)
-    except (Eva7Error, ValueError, RuntimeError) as exc:
+    except (Eva7Error, AudioCaptureError, ValueError, RuntimeError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 1

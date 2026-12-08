@@ -13,6 +13,7 @@ Native Linux userspace RGB driver, custom color-combination engine, real-time an
 - **Custom Multi-Color Gradients & Zone Coloring** — blend any 2, 3, or more hex colors at any angle, or color logical zones (`wasd`, `qwer`, `arrows`, `fkeys`, `numbers`, `modifiers`, `space`, `esc`).
 - **Persistent Onboard Flash Storage (`--save`)** — writes your per-key RGB design directly into keyboard flash memory (`0x8B` + Mode 11), so it persists across reboots and unplugging.
 - **10 Real-Time Custom Animations (`MI_03` `0xF1` streaming)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash` with customizable palettes, speed, and full `0–100%` brightness control.
+- **PipeWire Sound & Music Visualizer (`audio`)** — 5 real-time FFT reactive modes (`spectrum` 17-band EQ, `center-bars` symmetric mirror EQ, `bass-pulse` beat flash, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`) with adaptive auto-gain and sensitivity control.
 - **Interactive Dark-Mode GTK3 GUI** — 88-key Cairo keyboard canvas with live preview, click/drag per-key painting, preset selector, animation studio, and hardware mode controller.
 - **All 11 Hardware Built-in Modes (`0x88` / `0x89`)** — full brightness, speed, direction, color, colorful toggle, and factory reset support.
 - **Autostart Background Service (`systemd --user`)** — automatically starts your favorite live animation or color theme on login and seamlessly reconnects whenever you plug the keyboard USB cable back in.
@@ -86,6 +87,12 @@ eva7-rgb animate wave --colors "#ff0077,#00eeff,#ffee00" --speed 1.0
 eva7-rgb animate fire
 eva7-rgb animate matrix-rain
 
+# PipeWire Sound & Music Visualizer (system audio or microphone)
+eva7-rgb audio spectrum --palette cyberpunk
+eva7-rgb audio center-bars --palette aurora --sensitivity 1.3
+eva7-rgb audio bass-pulse --source system --palette fire
+eva7-rgb audio vu-meter --source mic --sensitivity 1.5
+
 # Built-in hardware modes (0x88 / 0x89)
 eva7-rgb hw rotating-storm --brightness 255 --speed 4
 eva7-rgb hw always-on --color "#00ffcc" --brightness 255
@@ -98,8 +105,9 @@ eva7-rgb reset
 ### Autostart on Boot / Açılışta Otomatik Başlatma (`systemd --user`)
 Live animations can run automatically in the background as a user service (even surviving USB unplug/replug!):
 ```bash
-# Enable autostart with a live animation
+# Enable autostart with a live animation or PipeWire music visualizer
 eva7-rgb autostart enable --animate plasma --palette aurora --speed 1.2 --brightness 255
+eva7-rgb autostart enable --audio spectrum --source system --palette cyberpunk
 
 # Or autostart with a custom color gradient / preset
 eva7-rgb autostart enable --preset cyberpunk --brightness 255
