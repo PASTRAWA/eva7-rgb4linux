@@ -2,7 +2,7 @@
 
 Native Linux userspace RGB driver, custom color-combination engine, real-time animation streamer, and dark-mode GTK3 GUI for the **GamePower EVA 7** mechanical keyboard (`USB VID:PID 1a2c:2002`).
 
-> **Türkçe özet:** GamePower EVA 7 klavye için tersine mühendislik ile geliştirilmiş, **%100 yerli Linux RGB sürücüsü**. Windows sürücüsü veya Wine gerekmeden; **17 hazır çoklu renk kombinasyonu**, **özel gradyanlar**, **klavye hafızasına kalıcı tuş bazlı (per-key) boyama**, **10 canlı özel animasyon** ve **GTK3 grafik arayüz** sunar.
+> **Türkçe özet:** GamePower EVA 7 klavye için tersine mühendislik ile geliştirilmiş. Windows sürücüsü veya Wine gerekmeden; **17 hazır çoklu renk kombinasyonu**, **özel gradyanlar**, **klavye hafızasına kalıcı tuş bazlı (per-key) boyama**, **10 canlı özel animasyon** ve **GTK3 grafik arayüz** sunar.
 
 ---
 
