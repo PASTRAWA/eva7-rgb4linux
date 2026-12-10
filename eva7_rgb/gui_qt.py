@@ -1,0 +1,1836 @@
+"""Material Design 3 Dark + Dynamic Material You PySide6 (Qt 6) GUI for GamePower EVA 7."""
+
+import json
+import math
+import os
+import sys
+import threading
+import time
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QObject
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .audio import (
+    AUDIO_MODES,
+    AUDIO_SOURCES,
+    AudioCaptureError,
+    AudioVisualizerEngine,
+    PipeWireAudioCapture,
+)
+from .effects import (
+    ANIMATIONS,
+    PALETTES,
+    STATIC_PRESETS,
+    AnimationEngine,
+    generate_gradient,
+    parse_hex_color,
+    rgb_to_hex,
+)
+from .keymap import KEYS, ZONES
+from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue
+from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
+from .service import (
+    disable_autostart,
+    enable_autostart,
+    format_autostart_summary,
+    is_service_active,
+    is_service_enabled,
+    load_autostart_config,
+    reload_service,
+    start_service,
+    stop_service_if_running,
+)
+
+CONFIG_DIR = os.path.expanduser("~/.config/eva7-rgb")
+CUSTOM_MAP_PATH = os.path.join(CONFIG_DIR, "custom_keys.json")
+
+
+def _preset_preview_colors(key: str) -> List[RGB]:
+    """Return representative color stops for a static preset swatch strip."""
+    if key in PALETTES:
+        return list(PALETTES[key])
+    mapping = {
+        "gamer-fps": [(0, 255, 230), (255, 45, 70), (255, 130, 0), (18, 36, 130)],
+        "gamer-moba": [(255, 200, 0), (0, 255, 110), (160, 0, 255), (0, 200, 255)],
+        "retro-synth": [(255, 0, 110), (255, 140, 0), (140, 0, 255), (0, 235, 255)],
+        "lava": PALETTES["fire"],
+        "arctic-mint": [(0, 255, 180), (0, 180, 255), (180, 245, 255)],
+        "matrix": [(0, 65, 20), (0, 230, 65), (150, 255, 150)],
+        "stealth-red": [(50, 0, 8), (150, 0, 15), (255, 20, 20)],
+    }
+    return list(mapping.get(key, [(255, 0, 128), (0, 240, 255)]))
+
+
+class WorkerSignals(QObject):
+    frame_ready = Signal(dict)
+    status_text = Signal(str)
+
+
+class NavRailButton(QWidget):
+    """Material 3 Navigation Rail destination with custom crisp vector icon and pill indicator."""
+
+    clicked = Signal()
+
+    def __init__(self, icon_name: str, label: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.icon_name = icon_name
+        self.label_text = label
+        self._selected = False
+        self._hovered = False
+        self._palette: M3Palette = build_m3_dark_palette()
+        self.setFixedSize(84, 62)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self.update()
+
+    def set_m3_palette(self, pal: M3Palette) -> None:
+        self._palette = pal
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def _draw_icon(self, p: QPainter, cx: float, cy: float, color: QColor) -> None:
+        pen = QPen(color, 1.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        if self.icon_name == "presets":
+            # 2x2 rounded color tiles
+            for dx, dy in ((-5.5, -5.5), (1.5, -5.5), (-5.5, 1.5), (1.5, 1.5)):
+                p.drawRoundedRect(QRectF(cx + dx, cy + dy, 4.5, 4.5), 1.4, 1.4)
+        elif self.icon_name == "anim":
+            # Smooth flowing wave
+            path = QPainterPath()
+            path.moveTo(cx - 8, cy + 1)
+            path.cubicTo(cx - 4, cy - 7, cx, cy + 8, cx + 4, cy - 2)
+            path.cubicTo(cx + 6, cy - 6, cx + 8, cy - 2, cx + 8.5, cy)
+            p.drawPath(path)
+        elif self.icon_name == "audio":
+            # 4 clean equalizer bars
+            bars = [(-6.5, 5), (-2.2, 11), (2.2, 8), (6.5, 13)]
+            for bx, bh in bars:
+                p.drawLine(QPointF(cx + bx, cy + 6.5), QPointF(cx + bx, cy + 6.5 - bh))
+        elif self.icon_name == "paint":
+            # Single sculpted keycap with center LED dot
+            p.drawRoundedRect(QRectF(cx - 7.5, cy - 6.5, 15, 13), 3.0, 3.0)
+            p.setBrush(color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy), 2.3, 2.3)
+        elif self.icon_name == "hw":
+            # Minimal hardware sliders
+            for y_off, knob_x in ((-4.5, -2.5), (0.5, 3.0), (5.5, -1.0)):
+                p.drawLine(QPointF(cx - 7.5, cy + y_off), QPointF(cx + 7.5, cy + y_off))
+                p.setBrush(color)
+                p.drawEllipse(QPointF(cx + knob_x, cy + y_off), 2.0, 2.0)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        pill_rect = QRectF((self.width() - 56) / 2.0, 6, 56, 32)
+        if self._selected:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(self._palette.secondary_container))
+            p.drawRoundedRect(pill_rect, 16, 16)
+            icon_col = QColor(self._palette.on_secondary_container)
+            txt_col = QColor(self._palette.on_surface)
+            weight = QFont.Weight.DemiBold
+        else:
+            if self._hovered:
+                p.setPen(Qt.PenStyle.NoPen)
+                c = QColor(self._palette.on_surface)
+                c.setAlpha(20)
+                p.setBrush(c)
+                p.drawRoundedRect(pill_rect, 16, 16)
+            icon_col = QColor(self._palette.on_surface_variant)
+            txt_col = QColor(self._palette.on_surface_variant)
+            weight = QFont.Weight.Medium
+
+        self._draw_icon(p, pill_rect.center().x(), pill_rect.center().y(), icon_col)
+
+        font = QFont(self.font())
+        font.setPointSizeF(9.0)
+        font.setWeight(weight)
+        p.setFont(font)
+        p.setPen(txt_col)
+        p.drawText(QRectF(0, 41, self.width(), 18), Qt.AlignmentFlag.AlignCenter, self.label_text)
+
+
+class SwatchCard(QWidget):
+    """Material 3 preset card displaying a live gradient strip and crisp label."""
+
+    clicked = Signal(str)
+
+    def __init__(self, key: str, title: str, colors: Sequence[RGB], tooltip: str = "", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.key = key
+        self.title = title
+        self.colors = list(colors)
+        self._selected = False
+        self._hovered = False
+        self._palette: M3Palette = build_m3_dark_palette()
+        self.setMinimumHeight(54)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self.update()
+
+    def set_m3_palette(self, pal: M3Palette) -> None:
+        self._palette = pal
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        if self._selected:
+            bg = QColor(self._palette.secondary_container)
+            border = QColor(self._palette.primary)
+            border_w = 1.6
+        elif self._hovered:
+            bg = QColor(self._palette.surface_container_highest)
+            border = QColor(self._palette.outline)
+            border_w = 1.0
+        else:
+            bg = QColor(self._palette.surface_container_high)
+            border = QColor(self._palette.outline_variant)
+            border_w = 1.0
+
+        p.setBrush(bg)
+        p.setPen(QPen(border, border_w))
+        p.drawRoundedRect(rect, 14, 14)
+
+        # Smooth multi-stop color preview bar across top inside card
+        bar_rect = QRectF(10, 9, self.width() - 20, 12)
+        grad = QLinearGradient(bar_rect.left(), 0, bar_rect.right(), 0)
+        stops = self.colors if len(self.colors) >= 2 else (self.colors * 2 or [(160, 190, 255), (160, 190, 255)])
+        for idx, (r, g, b) in enumerate(stops):
+            grad.setColorAt(idx / float(len(stops) - 1), QColor(r, g, b))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(grad))
+        p.drawRoundedRect(bar_rect, 6, 6)
+
+        font = QFont(self.font())
+        font.setPointSizeF(9.5)
+        font.setWeight(QFont.Weight.DemiBold if self._selected else QFont.Weight.Medium)
+        p.setFont(font)
+        p.setPen(QColor(self._palette.on_secondary_container if self._selected else self._palette.on_surface))
+        p.drawText(
+            QRectF(10, 25, self.width() - 20, 22),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.title,
+        )
+
+
+class PaletteChip(QWidget):
+    """Compact Material 3 pill chip showing mini color dots + palette name."""
+
+    clicked = Signal(str)
+
+    def __init__(self, key: str, label: str, colors: Sequence[RGB], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.key = key
+        self.label_text = label
+        self.colors = list(colors)[:4]
+        self._selected = False
+        self._hovered = False
+        self._palette: M3Palette = build_m3_dark_palette()
+        self.setFixedHeight(32)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        dots_w = len(self.colors) * 9 + 10 if self.colors else 0
+        return QSize(dots_w + fm.horizontalAdvance(self.label_text) + 26, 32)
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self.update()
+
+    def set_m3_palette(self, pal: M3Palette) -> None:
+        self._palette = pal
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.key)
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        if self._selected:
+            bg = QColor(self._palette.secondary_container)
+            border = QColor(self._palette.primary)
+            txt = QColor(self._palette.on_secondary_container)
+        elif self._hovered:
+            bg = QColor(self._palette.surface_container_highest)
+            border = QColor(self._palette.outline)
+            txt = QColor(self._palette.on_surface)
+        else:
+            bg = QColor(self._palette.surface_container_low)
+            border = QColor(self._palette.outline_variant)
+            txt = QColor(self._palette.on_surface_variant)
+
+        p.setBrush(bg)
+        p.setPen(QPen(border, 1.3 if self._selected else 1.0))
+        p.drawRoundedRect(rect, 15, 15)
+
+        x = 11.0
+        for r, g, b in self.colors:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(r, g, b))
+            p.drawEllipse(QPointF(x + 4, self.height() / 2.0), 4.2, 4.2)
+            x += 9.5
+
+        font = QFont(self.font())
+        font.setPointSizeF(9.2)
+        font.setWeight(QFont.Weight.DemiBold if self._selected else QFont.Weight.Medium)
+        p.setFont(font)
+        p.setPen(txt)
+        tx = x + 4 if self.colors else 12
+        p.drawText(QRectF(tx, 0, self.width() - tx - 8, self.height()), Qt.AlignmentFlag.AlignVCenter, self.label_text)
+
+
+class ColorSwatchButton(QPushButton):
+    """Rounded Material 3 color swatch trigger opening QColorDialog."""
+
+    color_changed = Signal(tuple)
+
+    def __init__(self, initial: RGB, label: str = "", parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._color: RGB = initial
+        self._label = label
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(32)
+        self.setMinimumWidth(56 if not label else 96)
+        self.clicked.connect(self._pick)
+
+    @property
+    def rgb(self) -> RGB:
+        return self._color
+
+    def set_rgb(self, color: RGB) -> None:
+        self._color = color
+        self.update()
+
+    def _pick(self) -> None:
+        initial = QColor(*self._color)
+        picked = QColorDialog.getColor(initial, self, "Renk Seç")
+        if picked.isValid():
+            self._color = (picked.red(), picked.green(), picked.blue())
+            self.update()
+            self.color_changed.emit(self._color)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r, g, b = self._color
+        rect = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        p.setBrush(QColor(r, g, b))
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.3))
+        p.drawRoundedRect(rect, 15, 15)
+        if self._label:
+            luma = 0.299 * r + 0.587 * g + 0.114 * b
+            p.setPen(QColor("#111318") if luma > 155 else QColor("#f5f7fc"))
+            font = QFont(self.font())
+            font.setPointSizeF(9.0)
+            font.setWeight(QFont.Weight.DemiBold)
+            p.setFont(font)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._label)
+
+
+class SculptedKeyboardWidget(QWidget):
+    """Realistic sculpted matte EVA 7 88-key visualizer with under-key RGB spill."""
+
+    key_painted = Signal(int)
+
+    CANVAS_W = 608.0
+    CANVAS_H = 250.0
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.key_colors: Dict[int, RGB] = STATIC_PRESETS["cyberpunk"]["fn"]()
+        self.paint_enabled = False
+        self._dragging = False
+        self._hovered_led: Optional[int] = None
+        self.setMinimumHeight(245)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setMouseTracking(True)
+
+    def set_frame(self, colors: Dict[int, RGB]) -> None:
+        self.key_colors = dict(colors)
+        self.update()
+
+    def _transform(self) -> Tuple[float, float, float]:
+        pad_x, pad_y = 14.0, 10.0
+        scale = min((self.width() - pad_x * 2) / self.CANVAS_W, (self.height() - pad_y * 2) / self.CANVAS_H)
+        scale = max(0.4, scale)
+        ox = (self.width() - self.CANVAS_W * scale) / 2.0
+        oy = (self.height() - self.CANVAS_H * scale) / 2.0
+        return scale, ox, oy
+
+    def _hit_test(self, px: float, py: float) -> Optional[int]:
+        scale, ox, oy = self._transform()
+        kx = (px - ox) / scale
+        ky = (py - oy) / scale + 28.0
+        for k in KEYS:
+            if k.x <= kx <= k.x + k.w and k.y <= ky <= k.y + k.h:
+                return k.led
+        return None
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.paint_enabled:
+            self._dragging = True
+            led = self._hit_test(event.position().x(), event.position().y())
+            if led is not None:
+                self.key_painted.emit(led)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        led = self._hit_test(event.position().x(), event.position().y())
+        if led != self._hovered_led:
+            self._hovered_led = led
+            if self.paint_enabled:
+                self.setCursor(Qt.CursorShape.CrossCursor if led is not None else Qt.CursorShape.ArrowCursor)
+                self.update()
+        if self._dragging and self.paint_enabled and led is not None:
+            self.key_painted.emit(led)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered_led = None
+        if self.paint_enabled:
+            self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        scale, ox, oy = self._transform()
+        p.save()
+        p.translate(ox, oy)
+        p.scale(scale, scale)
+
+        # Outer anodized matte chassis
+        chassis_grad = QLinearGradient(0, 0, 0, self.CANVAS_H)
+        chassis_grad.setColorAt(0.0, QColor("#1b1d24"))
+        chassis_grad.setColorAt(1.0, QColor("#12141a"))
+        p.setBrush(QBrush(chassis_grad))
+        p.setPen(QPen(QColor(255, 255, 255, 24), 1.2))
+        p.drawRoundedRect(QRectF(0, 0, self.CANVAS_W, self.CANVAS_H), 14, 14)
+
+        # Recessed switch plate
+        p.setBrush(QColor("#0c0d11"))
+        p.setPen(QPen(QColor(0, 0, 0, 120), 1.0))
+        p.drawRoundedRect(QRectF(4, 6, self.CANVAS_W - 8, self.CANVAS_H - 12), 10, 10)
+
+        base_font = QFont(self.font())
+        base_font.setWeight(QFont.Weight.DemiBold)
+
+        for k in KEYS:
+            r, g, b = self.key_colors.get(k.led, (0, 0, 0))
+            ky = k.y - 28.0
+            lit = (r + g + b) > 12
+
+            # 1) Soft under-key LED spill on the switch plate
+            if lit:
+                outer_glow = QRectF(k.x - 2.6, ky - 2.2, k.w + 5.2, k.h + 5.0)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(r, g, b, 68))
+                p.drawRoundedRect(outer_glow, 6.5, 6.5)
+
+                inner_glow = QRectF(k.x - 1.1, ky - 0.8, k.w + 2.2, k.h + 2.2)
+                p.setBrush(QColor(r, g, b, 155))
+                p.drawRoundedRect(inner_glow, 5.2, 5.2)
+
+            # 2) Sculpted matte keycap skirt (base bevel with subtle RGB bounce)
+            skirt_rect = QRectF(k.x, ky, k.w, k.h)
+            skirt_r = min(255, 22 + int(r * 0.14))
+            skirt_g = min(255, 24 + int(g * 0.14))
+            skirt_b = min(255, 30 + int(b * 0.14))
+            p.setBrush(QColor(skirt_r, skirt_g, skirt_b))
+            rim_alpha = 185 if lit else 40
+            rim_col = QColor(r, g, b, rim_alpha) if lit else QColor(255, 255, 255, 32)
+            p.setPen(QPen(rim_col, 0.9))
+            p.drawRoundedRect(skirt_rect, 4.5, 4.5)
+
+            # 3) Matte top keycap dish (slightly inset & shifted up for 3D sculpted look)
+            cap_rect = QRectF(k.x + 2.2, ky + 1.4, k.w - 4.4, k.h - 4.8)
+            cap_grad = QLinearGradient(0, cap_rect.top(), 0, cap_rect.bottom())
+            cap_grad.setColorAt(0.0, QColor(36 + int(r * 0.06), 39 + int(g * 0.06), 47 + int(b * 0.06)))
+            cap_grad.setColorAt(1.0, QColor(25 + int(r * 0.05), 27 + int(g * 0.05), 34 + int(b * 0.05)))
+            p.setBrush(QBrush(cap_grad))
+            p.setPen(QPen(QColor(255, 255, 255, 18), 0.6))
+            p.drawRoundedRect(cap_rect, 3.2, 3.2)
+
+            # Hover ring when in painter mode
+            if self.paint_enabled and self._hovered_led == k.led:
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.setPen(QPen(QColor(255, 255, 255, 215), 1.6))
+                p.drawRoundedRect(skirt_rect, 4.5, 4.5)
+
+            # 4) Shine-through key legend tinted by LED color
+            if lit:
+                # Blend key RGB toward clean white so every hue stays legible
+                lr = int(r * 0.62 + 255 * 0.38)
+                lg = int(g * 0.62 + 255 * 0.38)
+                lb = int(b * 0.62 + 255 * 0.38)
+                legend_col = QColor(lr, lg, lb)
+            else:
+                legend_col = QColor(125, 130, 145)
+
+            base_font.setPointSizeF(6.8 if len(k.name) > 3 else 8.2)
+            p.setFont(base_font)
+            p.setPen(legend_col)
+            p.drawText(cap_rect, Qt.AlignmentFlag.AlignCenter, k.name)
+
+        p.restore()
+
+
+class Eva7MaterialWindow(QMainWindow):
+    """Main Material Design 3 + Material You PySide6 window."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("GamePower EVA 7 — RGB Studio")
+        self.resize(1020, 720)
+        self.setMinimumSize(900, 640)
+
+        self.kb = Eva7Keyboard()
+        self.connected = False
+        self.brightness = 255
+        self._active_kind = "static"  # "static" | "anim" | "audio" | "hw"
+        self._user_stopped = False
+        self._last_static_meta: Dict[str, object] = {"kind": "preset", "name": "cyberpunk"}
+        self.current_frame: Dict[int, RGB] = STATIC_PRESETS["cyberpunk"]["fn"]()
+        self.painter_frame: Dict[int, RGB] = self._load_custom_map()
+
+        self._selected_preset = "cyberpunk"
+        self._selected_anim = "wave"
+        self._selected_anim_pal = "cyberpunk"
+        self._selected_audio_mode = "spectrum"
+        self._selected_audio_src = "system"
+        self._selected_audio_pal = "cyberpunk"
+        self._selected_hw_mode = "rotating-storm"
+        self._selected_hw_dir = 0
+
+        self._anim_stop = threading.Event()
+        self._anim_thread: Optional[threading.Thread] = None
+        self._anim_engine = AnimationEngine("wave", PALETTES["cyberpunk"], speed=1.0)
+        self._anim_lock = threading.Lock()
+        self._audio_engine = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.0)
+        self._audio_lock = threading.Lock()
+        self._audio_capture: Optional[PipeWireAudioCapture] = None
+        self._hw_lock = threading.Lock()
+
+        self._signals = WorkerSignals()
+        self._signals.frame_ready.connect(self._on_worker_frame)
+        self._signals.status_text.connect(self._set_message)
+
+        self._m3: M3Palette = build_m3_dark_palette(0.60)
+        self._nav_buttons: List[NavRailButton] = []
+        self._preset_cards: Dict[str, SwatchCard] = {}
+        self._anim_mode_chips: Dict[str, QPushButton] = {}
+        self._anim_pal_chips: Dict[str, PaletteChip] = {}
+        self._audio_mode_chips: Dict[str, QPushButton] = {}
+        self._audio_src_chips: Dict[str, QPushButton] = {}
+        self._audio_pal_chips: Dict[str, PaletteChip] = {}
+        self._hw_mode_chips: Dict[str, QPushButton] = {}
+        self._hw_dir_chips: Dict[int, QPushButton] = {}
+
+        self._build_ui()
+        self._apply_dynamic_theme(PALETTES["cyberpunk"], force=True)
+        self._restore_saved_state()
+        self._try_connect()
+
+    def _load_custom_map(self) -> Dict[int, RGB]:
+        try:
+            with open(CUSTOM_MAP_PATH, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            return {int(k): (int(v[0]), int(v[1]), int(v[2])) for k, v in raw.items()}
+        except Exception:
+            return dict(STATIC_PRESETS["gamer-fps"]["fn"]())
+
+    def _save_custom_map_local(self) -> None:
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(CUSTOM_MAP_PATH, "w", encoding="utf-8") as f:
+                json.dump({str(k): list(v) for k, v in self.painter_frame.items()}, f)
+        except OSError:
+            pass
+
+    def _apply_dynamic_theme(self, seed_colors: Sequence[RGB], force: bool = False) -> None:
+        new_hue = extract_seed_hue(seed_colors, fallback_hue=self._m3.seed_hue)
+        if not force and abs(new_hue - self._m3.seed_hue) < 0.015:
+            return
+        self._m3 = build_m3_dark_palette(new_hue)
+        self.setStyleSheet(build_qss(self._m3))
+        for btn in self._nav_buttons:
+            btn.set_m3_palette(self._m3)
+        for card in self._preset_cards.values():
+            card.set_m3_palette(self._m3)
+        for chip in list(self._anim_pal_chips.values()) + list(self._audio_pal_chips.values()):
+            chip.set_m3_palette(self._m3)
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        root.setObjectName("Root")
+        self.setCentralWidget(root)
+
+        outer = QHBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # --- Left Material 3 Navigation Rail ---
+        rail = QFrame()
+        rail.setObjectName("NavRail")
+        rail.setFixedWidth(92)
+        rail_lay = QVBoxLayout(rail)
+        rail_lay.setContentsMargins(4, 16, 4, 14)
+        rail_lay.setSpacing(6)
+
+        brand = QLabel("EVA 7")
+        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand.setObjectName("AppTitle")
+        rail_lay.addWidget(brand)
+        rail_lay.addSpacing(10)
+
+        nav_specs = [
+            ("presets", "Kombinasyon"),
+            ("anim", "Animasyon"),
+            ("audio", "Müzik"),
+            ("paint", "Boyama"),
+            ("hw", "Donanım"),
+        ]
+        for idx, (icon, lbl) in enumerate(nav_specs):
+            btn = NavRailButton(icon, lbl)
+            btn.clicked.connect(lambda i=idx: self._select_page(i))
+            self._nav_buttons.append(btn)
+            rail_lay.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        rail_lay.addStretch(1)
+
+        self.reconn_btn = QPushButton("Bağlan")
+        self.reconn_btn.setProperty("variant", "chip")
+        self.reconn_btn.setToolTip("Klavyeyi yeniden tara")
+        self.reconn_btn.clicked.connect(self._try_connect)
+        rail_lay.addWidget(self.reconn_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
+        outer.addWidget(rail)
+
+        # --- Right Main Workspace ---
+        main = QWidget()
+        main_lay = QVBoxLayout(main)
+        main_lay.setContentsMargins(18, 14, 18, 14)
+        main_lay.setSpacing(12)
+
+        # Top stage card (Status + Brightness + Sculpted Keyboard)
+        stage = QFrame()
+        stage.setObjectName("StageCard")
+        stage_lay = QVBoxLayout(stage)
+        stage_lay.setContentsMargins(16, 12, 16, 14)
+        stage_lay.setSpacing(8)
+
+        stage_top = QHBoxLayout()
+        stage_top.setSpacing(12)
+        self.status_lbl = QLabel("Klavye aranıyor...")
+        self.status_lbl.setObjectName("StatusWarn")
+        stage_top.addWidget(self.status_lbl, stretch=1)
+
+        b_lbl = QLabel("Parlaklık")
+        b_lbl.setObjectName("MutedLabel")
+        stage_top.addWidget(b_lbl)
+
+        self.bright_slider = QSlider(Qt.Orientation.Horizontal)
+        self.bright_slider.setRange(0, 255)
+        self.bright_slider.setValue(self.brightness)
+        self.bright_slider.setFixedWidth(150)
+        self.bright_slider.valueChanged.connect(self._on_brightness_changed)
+        stage_top.addWidget(self.bright_slider)
+
+        self.bright_val_lbl = QLabel("%100")
+        self.bright_val_lbl.setObjectName("MutedLabel")
+        self.bright_val_lbl.setFixedWidth(38)
+        stage_top.addWidget(self.bright_val_lbl)
+
+        stage_lay.addLayout(stage_top)
+
+        self.canvas = SculptedKeyboardWidget()
+        self.canvas.set_frame(self.current_frame)
+        self.canvas.key_painted.connect(self._on_canvas_paint)
+        stage_lay.addWidget(self.canvas)
+
+        main_lay.addWidget(stage)
+
+        # Middle stacked control panel card
+        panel = QFrame()
+        panel.setObjectName("PanelCard")
+        panel_lay = QVBoxLayout(panel)
+        panel_lay.setContentsMargins(14, 12, 14, 12)
+        panel_lay.setSpacing(0)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_presets_page())   # 0
+        self.stack.addWidget(self._build_anim_page())      # 1
+        self.stack.addWidget(self._build_audio_page())     # 2
+        self.stack.addWidget(self._build_painter_page())   # 3
+        self.stack.addWidget(self._build_hw_page())        # 4
+        panel_lay.addWidget(self.stack)
+
+        main_lay.addWidget(panel, stretch=1)
+
+        # Bottom Material 3 action bar
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+
+        self.msg_lbl = QLabel("Hazır. Bir kombinasyon veya canlı mod seçin.")
+        self.msg_lbl.setObjectName("MutedLabel")
+        bottom.addWidget(self.msg_lbl, stretch=1)
+
+        self.flash_btn = QPushButton("Kalıcı Kaydet (Flash)")
+        self.flash_btn.setProperty("variant", "tonal")
+        self.flash_btn.setToolTip("Mevcut statik renk düzenini klavye dahili hafızasına (Mod 11) yazar")
+        self.flash_btn.clicked.connect(self._on_save_current_flash)
+        bottom.addWidget(self.flash_btn)
+
+        self.autostart_btn = QPushButton("Açılışta Başlat")
+        self.autostart_btn.setProperty("variant", "filled")
+        self.autostart_btn.setToolTip("Aktif modu kaydeder ve sistem açılışında systemd servisiyle çalıştırır")
+        self.autostart_btn.clicked.connect(self._on_autostart_enable)
+        bottom.addWidget(self.autostart_btn)
+
+        self.autostart_off_btn = QPushButton("Servisi Kapat")
+        self.autostart_off_btn.setProperty("variant", "chip")
+        self.autostart_off_btn.clicked.connect(self._on_autostart_disable)
+        bottom.addWidget(self.autostart_off_btn)
+
+        main_lay.addLayout(bottom)
+        outer.addWidget(main, stretch=1)
+
+        self._select_page(0)
+        self._refresh_autostart_buttons()
+
+    def _build_presets_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        grid_host = QWidget()
+        grid_host.setStyleSheet("background: transparent;")
+        grid = QGridLayout(grid_host)
+        grid.setContentsMargins(2, 2, 6, 2)
+        grid.setSpacing(8)
+
+        cols = 4
+        for idx, (key, meta) in enumerate(STATIC_PRESETS.items()):
+            title = meta["label"].split(" (")[0]
+            card = SwatchCard(key, title, _preset_preview_colors(key), tooltip=meta["label"])
+            card.clicked.connect(self._on_preset_clicked)
+            self._preset_cards[key] = card
+            grid.addWidget(card, idx // cols, idx % cols)
+
+        scroll.setWidget(grid_host)
+        lay.addWidget(scroll, stretch=1)
+
+        # Inline Custom Multi-Color Gradient card
+        gcard = QFrame()
+        gcard.setObjectName("SubCard")
+        glay = QHBoxLayout(gcard)
+        glay.setContentsMargins(12, 8, 12, 8)
+        glay.setSpacing(10)
+
+        glbl = QLabel("Özel Gradyan")
+        glbl.setObjectName("SectionTitle")
+        glay.addWidget(glbl)
+
+        self.grad_c1 = ColorSwatchButton((255, 0, 128), "1")
+        self.grad_c2 = ColorSwatchButton((120, 0, 255), "2")
+        self.grad_c3 = ColorSwatchButton((0, 240, 255), "3")
+        self.grad_use3 = QCheckBox("3. Renk")
+        self.grad_use3.setChecked(True)
+        for sw in (self.grad_c1, self.grad_c2, self.grad_c3):
+            sw.color_changed.connect(lambda _c: self._on_gradient_apply())
+        self.grad_use3.toggled.connect(lambda _v: self._on_gradient_apply())
+
+        glay.addWidget(self.grad_c1)
+        glay.addWidget(self.grad_c2)
+        glay.addWidget(self.grad_use3)
+        glay.addWidget(self.grad_c3)
+
+        albl = QLabel("Açı")
+        albl.setObjectName("MutedLabel")
+        glay.addWidget(albl)
+
+        self.grad_angle = QSlider(Qt.Orientation.Horizontal)
+        self.grad_angle.setRange(0, 180)
+        self.grad_angle.setValue(25)
+        self.grad_angle.setFixedWidth(110)
+        self.grad_angle.valueChanged.connect(lambda _v: self._on_gradient_apply())
+        glay.addWidget(self.grad_angle)
+
+        apply_g = QPushButton("Uygula")
+        apply_g.setProperty("variant", "tonal")
+        apply_g.clicked.connect(self._on_gradient_apply)
+        glay.addWidget(apply_g)
+        glay.addStretch(1)
+
+        lay.addWidget(gcard)
+        return page
+
+    def _build_anim_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        t1 = QLabel("Canlı Efekt")
+        t1.setObjectName("SectionTitle")
+        lay.addWidget(t1)
+
+        eff_grid = QGridLayout()
+        eff_grid.setSpacing(7)
+        for idx, (key, meta) in enumerate(ANIMATIONS.items()):
+            lbl = meta["label"].split(" (")[0].replace("&", "&&")
+            btn = QPushButton(lbl)
+            btn.setProperty("variant", "chip")
+            btn.setToolTip(meta["label"])
+            btn.clicked.connect(lambda _checked=False, k=key: self._on_anim_mode_picked(k))
+            self._anim_mode_chips[key] = btn
+            eff_grid.addWidget(btn, idx // 5, idx % 5)
+        lay.addLayout(eff_grid)
+
+        t2 = QLabel("Renk Paleti")
+        t2.setObjectName("SectionTitle")
+        lay.addWidget(t2)
+
+        pal_scroll = QScrollArea()
+        pal_scroll.setWidgetResizable(True)
+        pal_scroll.setMinimumHeight(112)
+        pal_scroll.setMaximumHeight(124)
+        pal_host = QWidget()
+        pal_host.setStyleSheet("background: transparent;")
+        pal_grid = QGridLayout(pal_host)
+        pal_grid.setContentsMargins(0, 0, 4, 0)
+        pal_grid.setSpacing(6)
+
+        all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
+        for idx, (key, lbl, cols) in enumerate(all_pals):
+            chip = PaletteChip(key, lbl, cols)
+            chip.clicked.connect(self._on_anim_pal_picked)
+            self._anim_pal_chips[key] = chip
+            pal_grid.addWidget(chip, idx // 5, idx % 5)
+        pal_scroll.setWidget(pal_host)
+        lay.addWidget(pal_scroll)
+
+        # Bottom controls row: Custom colors + Speed + Stop
+        ctrl = QFrame()
+        ctrl.setObjectName("SubCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+
+        clbl = QLabel("Özel")
+        clbl.setObjectName("MutedLabel")
+        clay.addWidget(clbl)
+
+        self.anim_c1 = ColorSwatchButton((255, 0, 100), "1")
+        self.anim_c2 = ColorSwatchButton((0, 255, 220), "2")
+        self.anim_c3 = ColorSwatchButton((255, 210, 0), "3")
+        for cb in (self.anim_c1, self.anim_c2, self.anim_c3):
+            cb.color_changed.connect(lambda _c: self._on_anim_pal_picked("__custom__"))
+            clay.addWidget(cb)
+
+        clay.addSpacing(8)
+        slbl = QLabel("Hız")
+        slbl.setObjectName("MutedLabel")
+        clay.addWidget(slbl)
+
+        self.anim_speed = QSlider(Qt.Orientation.Horizontal)
+        self.anim_speed.setRange(2, 30)  # 0.2 .. 3.0
+        self.anim_speed.setValue(10)
+        self.anim_speed.setFixedWidth(130)
+        self.anim_speed.valueChanged.connect(self._sync_anim_params)
+        clay.addWidget(self.anim_speed)
+
+        self.anim_speed_lbl = QLabel("1.0x")
+        self.anim_speed_lbl.setObjectName("MutedLabel")
+        self.anim_speed_lbl.setFixedWidth(34)
+        clay.addWidget(self.anim_speed_lbl)
+
+        clay.addStretch(1)
+
+        stop_btn = QPushButton("Durdur")
+        stop_btn.setProperty("variant", "chip")
+        stop_btn.clicked.connect(self._on_stop_live_clicked)
+        clay.addWidget(stop_btn)
+
+        lay.addWidget(ctrl)
+        lay.addStretch(1)
+        return page
+
+    def _build_audio_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+        t1 = QLabel("PipeWire Görselleştirme Modu")
+        t1.setObjectName("SectionTitle")
+        top_row.addWidget(t1)
+        top_row.addStretch(1)
+
+        for key, short in (("system", "Sistem Sesi / Müzik"), ("mic", "Mikrofon")):
+            btn = QPushButton(short)
+            btn.setProperty("variant", "chip")
+            btn.clicked.connect(lambda _c=False, k=key: self._on_audio_src_picked(k))
+            self._audio_src_chips[key] = btn
+            top_row.addWidget(btn)
+        lay.addLayout(top_row)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(7)
+        for key, meta in AUDIO_MODES.items():
+            lbl = meta["label"].split(" (")[0].replace("&", "&&")
+            btn = QPushButton(lbl)
+            btn.setProperty("variant", "chip")
+            btn.setToolTip(meta["label"])
+            btn.clicked.connect(lambda _c=False, k=key: self._on_audio_mode_picked(k))
+            self._audio_mode_chips[key] = btn
+            mode_row.addWidget(btn)
+        lay.addLayout(mode_row)
+
+        t2 = QLabel("Renk Paleti")
+        t2.setObjectName("SectionTitle")
+        lay.addWidget(t2)
+
+        pal_scroll = QScrollArea()
+        pal_scroll.setWidgetResizable(True)
+        pal_scroll.setMinimumHeight(112)
+        pal_scroll.setMaximumHeight(124)
+        pal_host = QWidget()
+        pal_host.setStyleSheet("background: transparent;")
+        pal_grid = QGridLayout(pal_host)
+        pal_grid.setContentsMargins(0, 0, 4, 0)
+        pal_grid.setSpacing(6)
+
+        all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
+        for idx, (key, lbl, cols) in enumerate(all_pals):
+            chip = PaletteChip(key, lbl, cols)
+            chip.clicked.connect(self._on_audio_pal_picked)
+            self._audio_pal_chips[key] = chip
+            pal_grid.addWidget(chip, idx // 5, idx % 5)
+        pal_scroll.setWidget(pal_host)
+        lay.addWidget(pal_scroll)
+
+        ctrl = QFrame()
+        ctrl.setObjectName("SubCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+
+        clbl = QLabel("Özel")
+        clbl.setObjectName("MutedLabel")
+        clay.addWidget(clbl)
+
+        self.audio_c1 = ColorSwatchButton((0, 255, 140), "1")
+        self.audio_c2 = ColorSwatchButton((0, 180, 255), "2")
+        self.audio_c3 = ColorSwatchButton((255, 0, 140), "3")
+        for cb in (self.audio_c1, self.audio_c2, self.audio_c3):
+            cb.color_changed.connect(lambda _c: self._on_audio_pal_picked("__custom__"))
+            clay.addWidget(cb)
+
+        clay.addSpacing(8)
+        slbl = QLabel("Hassasiyet")
+        slbl.setObjectName("MutedLabel")
+        clay.addWidget(slbl)
+
+        self.audio_sens = QSlider(Qt.Orientation.Horizontal)
+        self.audio_sens.setRange(3, 30)  # 0.3 .. 3.0
+        self.audio_sens.setValue(10)
+        self.audio_sens.setFixedWidth(130)
+        self.audio_sens.valueChanged.connect(self._sync_audio_params)
+        clay.addWidget(self.audio_sens)
+
+        self.audio_sens_lbl = QLabel("1.0x")
+        self.audio_sens_lbl.setObjectName("MutedLabel")
+        self.audio_sens_lbl.setFixedWidth(34)
+        clay.addWidget(self.audio_sens_lbl)
+
+        clay.addStretch(1)
+
+        stop_btn = QPushButton("Durdur")
+        stop_btn.setProperty("variant", "chip")
+        stop_btn.clicked.connect(self._on_stop_live_clicked)
+        clay.addWidget(stop_btn)
+
+        lay.addWidget(ctrl)
+        lay.addStretch(1)
+        return page
+
+    def _build_painter_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        hint = QLabel("Üstteki klavye tuşlarına tıklayarak veya sürükleyerek her tuşu ayrı boyayın.")
+        hint.setObjectName("MutedLabel")
+        lay.addWidget(hint)
+
+        brush_card = QFrame()
+        brush_card.setObjectName("SubCard")
+        blay = QHBoxLayout(brush_card)
+        blay.setContentsMargins(12, 8, 12, 8)
+        blay.setSpacing(8)
+
+        blbl = QLabel("Fırça")
+        blbl.setObjectName("SectionTitle")
+        blay.addWidget(blbl)
+
+        self.brush_btn = ColorSwatchButton((0, 240, 255), "Renk Seç")
+        self.brush_btn.color_changed.connect(lambda c: self._apply_dynamic_theme([c]))
+        blay.addWidget(self.brush_btn)
+
+        quick_cols = [
+            (255, 45, 70),
+            (255, 165, 0),
+            (255, 235, 0),
+            (0, 255, 130),
+            (0, 225, 255),
+            (130, 80, 255),
+            (255, 60, 200),
+            (255, 255, 255),
+            (0, 0, 0),
+        ]
+        for qc in quick_cols:
+            qb = QPushButton()
+            qb.setFixedSize(24, 24)
+            qb.setCursor(Qt.CursorShape.PointingHandCursor)
+            qb.setStyleSheet(
+                f"background-color: {rgb_to_hex(qc)}; border-radius: 12px; border: 1.5px solid rgba(255,255,255,80); padding: 0;"
+            )
+            qb.clicked.connect(lambda _c=False, col=qc: self._pick_quick_brush(col))
+            blay.addWidget(qb)
+
+        blay.addStretch(1)
+
+        fill_btn = QPushButton("Tümünü Boya")
+        fill_btn.setProperty("variant", "tonal")
+        fill_btn.clicked.connect(self._on_paint_all)
+        blay.addWidget(fill_btn)
+
+        clear_btn = QPushButton("Temizle")
+        clear_btn.setProperty("variant", "chip")
+        clear_btn.clicked.connect(self._on_paint_clear)
+        blay.addWidget(clear_btn)
+
+        lay.addWidget(brush_card)
+
+        ztitle = QLabel("Hızlı Bölge Boyama")
+        ztitle.setObjectName("SectionTitle")
+        lay.addWidget(ztitle)
+
+        zrow = QHBoxLayout()
+        zrow.setSpacing(7)
+        for z_key, z_lbl in [
+            ("wasd", "WASD"),
+            ("qwer", "QWER"),
+            ("arrows", "Oklar"),
+            ("fkeys", "F1–F12"),
+            ("numbers", "1–0"),
+            ("modifiers", "Modifiers"),
+            ("space", "Space"),
+            ("esc", "Esc"),
+        ]:
+            b = QPushButton(z_lbl)
+            b.setProperty("variant", "chip")
+            b.clicked.connect(lambda _c=False, zk=z_key: self._on_paint_zone(zk))
+            zrow.addWidget(b)
+        zrow.addStretch(1)
+        lay.addLayout(zrow)
+
+        lay.addStretch(1)
+        return page
+
+    def _build_hw_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        t1 = QLabel("Klavye Dahili Donanım Modları (0x88 / 0x89)")
+        t1.setObjectName("SectionTitle")
+        lay.addWidget(t1)
+
+        grid = QGridLayout()
+        grid.setSpacing(7)
+        for idx, (key, meta) in enumerate(HW_MODES.items()):
+            lbl = meta["label"].split(" (")[0].replace("&", "&&")
+            btn = QPushButton(lbl)
+            btn.setProperty("variant", "chip")
+            btn.setToolTip(meta["label"])
+            btn.clicked.connect(lambda _c=False, k=key: self._on_hw_mode_picked(k))
+            self._hw_mode_chips[key] = btn
+            grid.addWidget(btn, idx // 4, idx % 4)
+        lay.addLayout(grid)
+
+        ctrl = QFrame()
+        ctrl.setObjectName("SubCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(10)
+
+        self.hw_color = ColorSwatchButton((0, 212, 255), "Renk")
+        self.hw_color.color_changed.connect(lambda _c: self._apply_hw_mode())
+        clay.addWidget(self.hw_color)
+
+        self.hw_colorful = QCheckBox("Çok Renkli")
+        self.hw_colorful.toggled.connect(lambda _v: self._apply_hw_mode())
+        clay.addWidget(self.hw_colorful)
+
+        slbl = QLabel("Hız")
+        slbl.setObjectName("MutedLabel")
+        clay.addWidget(slbl)
+
+        self.hw_speed = QSlider(Qt.Orientation.Horizontal)
+        self.hw_speed.setRange(0, 5)
+        self.hw_speed.setValue(4)
+        self.hw_speed.setFixedWidth(95)
+        self.hw_speed.valueChanged.connect(lambda _v: self._apply_hw_mode())
+        clay.addWidget(self.hw_speed)
+
+        dlbl = QLabel("Yön")
+        dlbl.setObjectName("MutedLabel")
+        clay.addWidget(dlbl)
+
+        for idx, sym in enumerate(("→", "←", "↑", "↓")):
+            db = QPushButton(sym)
+            db.setProperty("variant", "chip")
+            db.setFixedWidth(36)
+            db.clicked.connect(lambda _c=False, d=idx: self._on_hw_dir_picked(d))
+            self._hw_dir_chips[idx] = db
+            clay.addWidget(db)
+
+        clay.addStretch(1)
+
+        reset_btn = QPushButton("Fabrika Sıfırla")
+        reset_btn.setProperty("variant", "danger")
+        reset_btn.clicked.connect(self._on_hw_reset)
+        clay.addWidget(reset_btn)
+
+        lay.addWidget(ctrl)
+        lay.addStretch(1)
+        return page
+
+    # --- Helpers to refresh chip selected states ---
+
+    def _refresh_chip_group(self, group: dict, selected_key) -> None:
+        for k, w in group.items():
+            if isinstance(w, (SwatchCard, PaletteChip)):
+                w.set_selected(k == selected_key)
+            else:
+                w.setProperty("selected", "true" if k == selected_key else "false")
+                w.style().unpolish(w)
+                w.style().polish(w)
+
+    def _select_page(self, idx: int) -> None:
+        self.stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self._nav_buttons):
+            btn.set_selected(i == idx)
+        self.canvas.paint_enabled = (idx == 3)
+        self.flash_btn.setVisible(idx in (0, 3))
+        if idx == 3:
+            self._stop_live_worker()
+            self.canvas.set_frame(self.painter_frame)
+
+    def _set_message(self, text: str) -> None:
+        self.msg_lbl.setText(text)
+
+    def _on_worker_frame(self, frame: dict) -> None:
+        self.current_frame = frame
+        self.canvas.set_frame(frame)
+
+    # --- Device connection ---
+
+    def _try_connect(self) -> None:
+        self._stop_live_worker()
+        with self._hw_lock:
+            self.kb.close()
+            self.kb = Eva7Keyboard()
+            try:
+                self.kb.open()
+                self.connected = True
+                self.status_lbl.setText(
+                    f"● Bağlı — EVA 7 ({self.kb.nodes.mi02} / {self.kb.nodes.mi03 or 'MI_03 yok'})"
+                )
+                self.status_lbl.setObjectName("StatusOk")
+                self.status_lbl.style().unpolish(self.status_lbl)
+                self.status_lbl.style().polish(self.status_lbl)
+                self._set_message("Klavye hazır — tıkladığın her kombinasyon anında uygulanır.")
+            except Eva7Error as exc:
+                self.connected = False
+                nodes = discover_nodes()
+                self.status_lbl.setText(f"○ Önizleme Modu — {nodes.mi02 or 'USB klavye bulunamadı'}")
+                self.status_lbl.setObjectName("StatusWarn")
+                self.status_lbl.style().unpolish(self.status_lbl)
+                self.status_lbl.style().polish(self.status_lbl)
+                self._set_message(str(exc).splitlines()[0])
+
+    # --- Brightness & Live Workers ---
+
+    def _on_brightness_changed(self, value: int) -> None:
+        self.brightness = int(value)
+        self.bright_val_lbl.setText(f"%{int(round(value * 100 / 255))}")
+        if not self.connected:
+            return
+        if self._active_kind in ("anim", "audio"):
+            if self._anim_thread and self._anim_thread.is_alive():
+                return
+            if is_service_active():
+                reload_service(self._build_current_autostart_config())
+            return
+        if self._active_kind == "hw":
+            try:
+                with self._hw_lock:
+                    self.kb.set_hw_params(
+                        color=self.hw_color.rgb,
+                        brightness=self.brightness,
+                        speed=self.hw_speed.value(),
+                        direction=self._selected_hw_dir,
+                        colorful=self.hw_colorful.isChecked(),
+                    )
+            except Eva7Error:
+                pass
+            return
+        self._send_static_frame(self.current_frame, save=False, quiet=True)
+
+    def _stop_live_worker(self) -> None:
+        if self._anim_thread and self._anim_thread.is_alive():
+            self._anim_stop.set()
+            self._anim_thread.join(timeout=0.7)
+        if self._audio_capture is not None:
+            self._audio_capture.stop()
+            self._audio_capture = None
+
+    def _on_stop_live_clicked(self) -> None:
+        self._stop_live_worker()
+        self._user_stopped = True
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "static"
+        self._set_message("Canlı mod durduruldu.")
+
+    def _send_static_frame(self, frame: Dict[int, RGB], save: bool = False, quiet: bool = False) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "hw" if save else "static"
+        self.current_frame = dict(frame)
+        self.canvas.set_frame(self.current_frame)
+        if not self.connected:
+            if not quiet:
+                self._set_message("Önizleme güncellendi (klavyeye yazmak için USB bağlantısını kontrol edin).")
+            return
+        try:
+            with self._hw_lock:
+                if save:
+                    self.kb.save_per_key(self.current_frame, brightness=self.brightness, activate_custom_mode=True)
+                else:
+                    self.kb.stream_frame(self.current_frame, brightness=self.brightness)
+            if not quiet:
+                self._set_message(
+                    "Klavye dahili hafızasına kalıcı kaydedildi (Mod 11)!" if save else "Renk kombinasyonu uygulandı."
+                )
+        except Eva7Error as exc:
+            self._set_message(f"Gönderim hatası: {exc}")
+
+    # --- Presets & Gradient ---
+
+    def _on_preset_clicked(self, key: str) -> None:
+        self._selected_preset = key
+        self._refresh_chip_group(self._preset_cards, key)
+        self._last_static_meta = {"kind": "preset", "name": key}
+        self._apply_dynamic_theme(_preset_preview_colors(key))
+        frame = STATIC_PRESETS[key]["fn"]()
+        self._send_static_frame(frame, save=False)
+        self._set_message(f"Kombinasyon: {STATIC_PRESETS[key]['label']}")
+
+    def _on_gradient_apply(self) -> None:
+        cols = [self.grad_c1.rgb, self.grad_c2.rgb]
+        if self.grad_use3.isChecked():
+            cols.append(self.grad_c3.rgb)
+        angle = float(self.grad_angle.value())
+        self._refresh_chip_group(self._preset_cards, "")
+        self._last_static_meta = {
+            "kind": "gradient",
+            "colors": [rgb_to_hex(c) for c in cols],
+            "angle": angle,
+        }
+        self._apply_dynamic_theme(cols)
+        frame = generate_gradient(cols, angle_deg=angle)
+        self._send_static_frame(frame, save=False)
+        self._set_message(f"Özel gradyan uygulandı ({', '.join(rgb_to_hex(c) for c in cols)} · {int(angle)}°)")
+
+    def _on_save_current_flash(self) -> None:
+        target = self.painter_frame if self.stack.currentIndex() == 3 else self.current_frame
+        self._send_static_frame(target, save=True)
+
+    # --- Live Animations (Instant Apply) ---
+
+    def _current_anim_palette(self) -> List[RGB]:
+        if self._selected_anim_pal == "__custom__":
+            return [self.anim_c1.rgb, self.anim_c2.rgb, self.anim_c3.rgb]
+        return list(PALETTES.get(self._selected_anim_pal, PALETTES["cyberpunk"]))
+
+    def _on_anim_mode_picked(self, key: str) -> None:
+        self._selected_anim = key
+        self._refresh_chip_group(self._anim_mode_chips, key)
+        self._start_animation()
+
+    def _on_anim_pal_picked(self, key: str) -> None:
+        self._selected_anim_pal = key
+        self._refresh_chip_group(self._anim_pal_chips, key)
+        self._apply_dynamic_theme(self._current_anim_palette())
+        if self._active_kind == "anim" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_anim_params()
+        else:
+            self._start_animation()
+
+    def _sync_anim_params(self, *_args) -> None:
+        spd = self.anim_speed.value() / 10.0
+        self.anim_speed_lbl.setText(f"{spd:.1f}x")
+        pal = self._current_anim_palette()
+        with self._anim_lock:
+            self._anim_engine.effect = self._selected_anim
+            self._anim_engine.palette = pal
+            self._anim_engine.speed = spd
+        if self._active_kind == "anim" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
+
+    def _start_animation(self) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "anim"
+        self._sync_anim_params()
+        self._apply_dynamic_theme(self._current_anim_palette())
+        self._anim_stop.clear()
+
+        def worker() -> None:
+            t0 = time.monotonic()
+            if self.connected:
+                try:
+                    with self._hw_lock:
+                        self.kb.enter_streaming_mode()
+                except Eva7Error as exc:
+                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
+                    return
+            while not self._anim_stop.is_set():
+                tick = time.monotonic()
+                with self._anim_lock:
+                    frame = self._anim_engine.render(tick - t0)
+                self._signals.frame_ready.emit(frame)
+                if self.connected:
+                    try:
+                        with self._hw_lock:
+                            self.kb.stream_frame(frame, brightness=self.brightness)
+                    except Eva7Error as exc:
+                        self._signals.status_text.emit(f"Akış kesildi: {exc}")
+                        break
+                dt = time.monotonic() - tick
+                if dt < 0.036:
+                    self._anim_stop.wait(0.036 - dt)
+
+        self._anim_thread = threading.Thread(target=worker, daemon=True)
+        self._anim_thread.start()
+        self._set_message(f"Canlı animasyon: {ANIMATIONS[self._selected_anim]['label']}")
+
+    # --- PipeWire Audio Visualizer (Instant Apply) ---
+
+    def _current_audio_palette(self) -> List[RGB]:
+        if self._selected_audio_pal == "__custom__":
+            return [self.audio_c1.rgb, self.audio_c2.rgb, self.audio_c3.rgb]
+        return list(PALETTES.get(self._selected_audio_pal, PALETTES["cyberpunk"]))
+
+    def _on_audio_mode_picked(self, key: str) -> None:
+        self._selected_audio_mode = key
+        self._refresh_chip_group(self._audio_mode_chips, key)
+        if self._active_kind == "audio" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_audio_params()
+        else:
+            self._start_audio()
+
+    def _on_audio_src_picked(self, key: str) -> None:
+        self._selected_audio_src = key
+        self._refresh_chip_group(self._audio_src_chips, key)
+        self._start_audio()
+
+    def _on_audio_pal_picked(self, key: str) -> None:
+        self._selected_audio_pal = key
+        self._refresh_chip_group(self._audio_pal_chips, key)
+        self._apply_dynamic_theme(self._current_audio_palette())
+        if self._active_kind == "audio" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_audio_params()
+        else:
+            self._start_audio()
+
+    def _sync_audio_params(self, *_args) -> None:
+        sens = self.audio_sens.value() / 10.0
+        self.audio_sens_lbl.setText(f"{sens:.1f}x")
+        pal = self._current_audio_palette()
+        with self._audio_lock:
+            self._audio_engine.mode = self._selected_audio_mode
+            self._audio_engine.palette = pal
+            self._audio_engine.sensitivity = sens
+        if self._active_kind == "audio" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
+
+    def _start_audio(self) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "audio"
+        self._sync_audio_params()
+        self._apply_dynamic_theme(self._current_audio_palette())
+        self._anim_stop.clear()
+
+        cap = PipeWireAudioCapture(source=self._selected_audio_src)
+        try:
+            cap.start()
+        except AudioCaptureError as exc:
+            self._set_message(f"Ses hatası: {exc}")
+            return
+        self._audio_capture = cap
+
+        def worker() -> None:
+            t0 = time.monotonic()
+            if self.connected:
+                try:
+                    with self._hw_lock:
+                        self.kb.enter_streaming_mode()
+                except Eva7Error as exc:
+                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
+                    cap.stop()
+                    return
+            try:
+                while not self._anim_stop.is_set():
+                    if cap.error:
+                        self._signals.status_text.emit(f"PipeWire hatası: {cap.error}")
+                        break
+                    tick = time.monotonic()
+                    samples = cap.get_samples()
+                    with self._audio_lock:
+                        frame = self._audio_engine.render(samples, tick - t0)
+                    self._signals.frame_ready.emit(frame)
+                    if self.connected:
+                        try:
+                            with self._hw_lock:
+                                self.kb.stream_frame(frame, brightness=self.brightness)
+                        except Eva7Error as exc:
+                            self._signals.status_text.emit(f"Akış kesildi: {exc}")
+                            break
+                    dt = time.monotonic() - tick
+                    if dt < 0.033:
+                        self._anim_stop.wait(0.033 - dt)
+            finally:
+                cap.stop()
+
+        self._anim_thread = threading.Thread(target=worker, daemon=True)
+        self._anim_thread.start()
+        self._set_message(
+            f"PipeWire aktif: {AUDIO_MODES[self._selected_audio_mode]['label']} ({AUDIO_SOURCES[self._selected_audio_src]['label']})"
+        )
+
+    # --- Per-Key Painter ---
+
+    def _pick_quick_brush(self, col: RGB) -> None:
+        self.brush_btn.set_rgb(col)
+        if sum(col) > 20:
+            self._apply_dynamic_theme([col])
+
+    def _on_canvas_paint(self, led: int) -> None:
+        col = self.brush_btn.rgb
+        self.painter_frame[led] = col
+        self._last_static_meta = {"kind": "painter"}
+        self.current_frame = dict(self.painter_frame)
+        self.canvas.set_frame(self.painter_frame)
+        self._save_custom_map_local()
+        if self.connected:
+            try:
+                with self._hw_lock:
+                    self.kb.stream_frame(self.painter_frame, brightness=self.brightness)
+            except Eva7Error:
+                pass
+
+    def _on_paint_all(self) -> None:
+        col = self.brush_btn.rgb
+        self.painter_frame = {k.led: col for k in KEYS}
+        self._last_static_meta = {"kind": "painter"}
+        self._save_custom_map_local()
+        self._send_static_frame(self.painter_frame, save=False)
+
+    def _on_paint_clear(self) -> None:
+        self.painter_frame = {k.led: (0, 0, 0) for k in KEYS}
+        self._last_static_meta = {"kind": "painter"}
+        self._save_custom_map_local()
+        self._send_static_frame(self.painter_frame, save=False)
+
+    def _on_paint_zone(self, zone_key: str) -> None:
+        col = self.brush_btn.rgb
+        for led in ZONES.get(zone_key, set()):
+            self.painter_frame[led] = col
+        self._last_static_meta = {"kind": "painter"}
+        self._save_custom_map_local()
+        self._send_static_frame(self.painter_frame, save=False)
+
+    # --- Hardware Modes (Instant Apply) ---
+
+    def _on_hw_mode_picked(self, key: str) -> None:
+        self._selected_hw_mode = key
+        self._refresh_chip_group(self._hw_mode_chips, key)
+        self._apply_hw_mode()
+
+    def _on_hw_dir_picked(self, d: int) -> None:
+        self._selected_hw_dir = d
+        self._refresh_chip_group(self._hw_dir_chips, d)
+        self._apply_hw_mode()
+
+    def _apply_hw_mode(self) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "hw"
+        self._apply_dynamic_theme([self.hw_color.rgb])
+        meta = HW_MODES[self._selected_hw_mode]
+        if not self.connected:
+            self._set_message(f"Önizleme: {meta['label']} (donanım modu için USB gerekli)")
+            return
+        try:
+            with self._hw_lock:
+                self.kb.set_hw_mode(
+                    mode_id=meta["id"],
+                    color=self.hw_color.rgb,
+                    brightness=self.brightness,
+                    speed=self.hw_speed.value(),
+                    direction=self._selected_hw_dir,
+                    colorful=self.hw_colorful.isChecked(),
+                )
+            self._set_message(f"Donanım modu: {meta['label']}")
+        except Eva7Error as exc:
+            self._set_message(f"Hata: {exc}")
+
+    def _on_hw_reset(self) -> None:
+        self._stop_live_worker()
+        if not self.connected:
+            return
+        try:
+            with self._hw_lock:
+                self.kb.factory_reset()
+            self._set_message("Klavye fabrika ayarlarına sıfırlandı.")
+        except Eva7Error as exc:
+            self._set_message(f"Sıfırlama hatası: {exc}")
+
+    # --- Autostart / systemd integration ---
+
+    def _refresh_autostart_buttons(self) -> None:
+        enabled = is_service_enabled()
+        active = is_service_active()
+        self.autostart_off_btn.setEnabled(enabled or active)
+        if active:
+            self.autostart_btn.setText("Açılışta Başlat · Aktif")
+        elif enabled:
+            self.autostart_btn.setText("Açılışta Başlat · Kayıtlı")
+        else:
+            self.autostart_btn.setText("Açılışta Başlat")
+
+    def _build_current_autostart_config(self) -> Dict[str, object]:
+        page = self.stack.currentIndex()
+        if self._active_kind == "audio" or page == 2:
+            cfg: Dict[str, object] = {
+                "kind": "audio",
+                "mode": self._selected_audio_mode,
+                "source": self._selected_audio_src,
+                "sensitivity": round(self.audio_sens.value() / 10.0, 2),
+                "brightness": self.brightness,
+                "fps": 30,
+            }
+            if self._selected_audio_pal == "__custom__":
+                cfg["colors"] = [rgb_to_hex(self.audio_c1.rgb), rgb_to_hex(self.audio_c2.rgb), rgb_to_hex(self.audio_c3.rgb)]
+            else:
+                cfg["palette"] = self._selected_audio_pal
+            return cfg
+
+        if self._active_kind == "anim" or page == 1:
+            cfg = {
+                "kind": "animate",
+                "effect": self._selected_anim,
+                "speed": round(self.anim_speed.value() / 10.0, 2),
+                "brightness": self.brightness,
+                "fps": 28,
+            }
+            if self._selected_anim_pal == "__custom__":
+                cfg["colors"] = [rgb_to_hex(self.anim_c1.rgb), rgb_to_hex(self.anim_c2.rgb), rgb_to_hex(self.anim_c3.rgb)]
+            else:
+                cfg["palette"] = self._selected_anim_pal
+            return cfg
+
+        if self._active_kind == "hw" or page == 4:
+            return {
+                "kind": "hw",
+                "mode": self._selected_hw_mode,
+                "color": rgb_to_hex(self.hw_color.rgb),
+                "speed": self.hw_speed.value(),
+                "direction": self._selected_hw_dir,
+                "colorful": self.hw_colorful.isChecked(),
+                "brightness": self.brightness,
+            }
+
+        if page == 3 or self._last_static_meta.get("kind") == "painter":
+            return {
+                "kind": "painter",
+                "keys": {str(k): list(v) for k, v in self.painter_frame.items()},
+                "brightness": self.brightness,
+            }
+
+        cfg = dict(self._last_static_meta)
+        cfg["brightness"] = self.brightness
+        return cfg
+
+    def _on_autostart_enable(self) -> None:
+        self._user_stopped = False
+        cfg = self._build_current_autostart_config()
+        self._stop_live_worker()
+        with self._hw_lock:
+            self.kb.close()
+        try:
+            enable_autostart(cfg)
+            self._refresh_autostart_buttons()
+            self._set_message(f"systemd servisi başlatıldı · {format_autostart_summary(cfg)}")
+        except Exception as exc:
+            self._set_message(f"Servis hatası: {exc}")
+            self._try_connect()
+
+    def _on_autostart_disable(self) -> None:
+        self._user_stopped = True
+        disable_autostart()
+        self._refresh_autostart_buttons()
+        self._try_connect()
+        self._set_message("Otomatik başlatma servisi kapatıldı.")
+
+    def _restore_saved_state(self) -> None:
+        self._refresh_chip_group(self._preset_cards, self._selected_preset)
+        self._refresh_chip_group(self._anim_mode_chips, self._selected_anim)
+        self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
+        self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)
+        self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
+        self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
+        self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
+        self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
+
+        cfg = load_autostart_config()
+        if not cfg:
+            return
+
+        self.brightness = int(cfg.get("brightness", 255))
+        self.bright_slider.blockSignals(True)
+        self.bright_slider.setValue(self.brightness)
+        self.bright_slider.blockSignals(False)
+        self.bright_val_lbl.setText(f"%{int(round(self.brightness * 100 / 255))}")
+
+        kind = cfg.get("kind")
+        if kind == "animate":
+            self._active_kind = "anim"
+            eff = str(cfg.get("effect", "wave"))
+            if eff in ANIMATIONS:
+                self._selected_anim = eff
+            if cfg.get("colors"):
+                self._selected_anim_pal = "__custom__"
+                for idx, btn in enumerate((self.anim_c1, self.anim_c2, self.anim_c3)):
+                    if idx < len(cfg["colors"]):
+                        try:
+                            btn.set_rgb(parse_hex_color(cfg["colors"][idx]))
+                        except ValueError:
+                            pass
+            elif cfg.get("palette") in PALETTES:
+                self._selected_anim_pal = str(cfg["palette"])
+            self.anim_speed.blockSignals(True)
+            self.anim_speed.setValue(int(round(float(cfg.get("speed", 1.0)) * 10)))
+            self.anim_speed.blockSignals(False)
+            self._sync_anim_params()
+            self._refresh_chip_group(self._anim_mode_chips, self._selected_anim)
+            self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
+            self._apply_dynamic_theme(self._current_anim_palette(), force=True)
+            self._select_page(1)
+        elif kind == "audio":
+            self._active_kind = "audio"
+            mode = str(cfg.get("mode", "spectrum"))
+            if mode in AUDIO_MODES:
+                self._selected_audio_mode = mode
+            src = str(cfg.get("source", "system"))
+            if src in AUDIO_SOURCES:
+                self._selected_audio_src = src
+            if cfg.get("colors"):
+                self._selected_audio_pal = "__custom__"
+                for idx, btn in enumerate((self.audio_c1, self.audio_c2, self.audio_c3)):
+                    if idx < len(cfg["colors"]):
+                        try:
+                            btn.set_rgb(parse_hex_color(cfg["colors"][idx]))
+                        except ValueError:
+                            pass
+            elif cfg.get("palette") in PALETTES:
+                self._selected_audio_pal = str(cfg["palette"])
+            self.audio_sens.blockSignals(True)
+            self.audio_sens.setValue(int(round(float(cfg.get("sensitivity", 1.0)) * 10)))
+            self.audio_sens.blockSignals(False)
+            self._sync_audio_params()
+            self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)
+            self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
+            self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
+            self._apply_dynamic_theme(self._current_audio_palette(), force=True)
+            self._select_page(2)
+        elif kind == "hw":
+            self._active_kind = "hw"
+            mode = str(cfg.get("mode", "rotating-storm"))
+            if mode in HW_MODES:
+                self._selected_hw_mode = mode
+            try:
+                self.hw_color.set_rgb(parse_hex_color(str(cfg.get("color", "#00d4ff"))))
+            except ValueError:
+                pass
+            self.hw_speed.blockSignals(True)
+            self.hw_speed.setValue(int(cfg.get("speed", 4)))
+            self.hw_speed.blockSignals(False)
+            self._selected_hw_dir = int(cfg.get("direction", 0))
+            self.hw_colorful.blockSignals(True)
+            self.hw_colorful.setChecked(bool(cfg.get("colorful", False)))
+            self.hw_colorful.blockSignals(False)
+            self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
+            self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
+            self._apply_dynamic_theme([self.hw_color.rgb], force=True)
+            self._select_page(4)
+        elif kind == "preset":
+            name = str(cfg.get("name", "cyberpunk"))
+            if name in STATIC_PRESETS:
+                self._selected_preset = name
+                self._last_static_meta = {"kind": "preset", "name": name}
+                self._refresh_chip_group(self._preset_cards, name)
+                self.current_frame = STATIC_PRESETS[name]["fn"]()
+                self.canvas.set_frame(self.current_frame)
+                self._apply_dynamic_theme(_preset_preview_colors(name), force=True)
+
+    def closeEvent(self, event) -> None:
+        was_live = (
+            self._active_kind in ("anim", "audio")
+            and self._anim_thread is not None
+            and self._anim_thread.is_alive()
+        )
+        autostart_on = is_service_enabled()
+
+        self._stop_live_worker()
+        with self._hw_lock:
+            self.kb.close()
+
+        if not self._user_stopped and (was_live or (autostart_on and not is_service_active())):
+            try:
+                start_service(self._build_current_autostart_config())
+            except Exception:
+                pass
+
+        super().closeEvent(event)
+
+
+def run_gui() -> None:
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setApplicationName("GamePower EVA 7 RGB Studio")
+    win = Eva7MaterialWindow()
+    win.show()
+    app.exec()

@@ -1,6 +1,6 @@
 # GamePower EVA 7 — Linux Custom RGB Driver (`eva7-rgb4linux`)
 
-Native Linux userspace RGB driver, custom color-combination engine, real-time animation streamer, and dark-mode GTK3 GUI for the **GamePower EVA 7** mechanical keyboard (`USB VID:PID 1a2c:2002`).
+Native Linux userspace RGB driver, custom color-combination engine, real-time animation streamer, PipeWire music visualizer, and **Material Design 3 (Material You)** PySide6 GUI for the **GamePower EVA 7** mechanical keyboard (`USB VID:PID 1a2c:2002`).
 
 > **Türkçe özet:** GamePower EVA 7 klavye için tersine mühendislik ile geliştirilmiş. Windows sürücüsü veya Wine gerekmeden; **17 hazır çoklu renk kombinasyonu**, **özel gradyanlar**, **klavye hafızasına kalıcı tuş bazlı (per-key) boyama**, **10 canlı özel animasyon** ve **GTK3 grafik arayüz** sunar.
 
@@ -14,7 +14,7 @@ Native Linux userspace RGB driver, custom color-combination engine, real-time an
 - **Persistent Onboard Flash Storage (`--save`)** — writes your per-key RGB design directly into keyboard flash memory (`0x8B` + Mode 11), so it persists across reboots and unplugging.
 - **10 Real-Time Custom Animations (`MI_03` `0xF1` streaming)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash` with customizable palettes, speed, and full `0–100%` brightness control.
 - **PipeWire Sound & Music Visualizer (`audio`)** — 5 real-time FFT reactive modes (`spectrum` 17-band EQ, `center-bars` symmetric mirror EQ, `bass-pulse` beat flash, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`) with adaptive auto-gain and sensitivity control.
-- **Interactive Dark-Mode GTK3 GUI** — 88-key Cairo keyboard canvas with live preview, click/drag per-key painting, preset selector, animation studio, and hardware mode controller.
+- **Material Design 3 + Dynamic Material You GUI (PySide6 / Qt 6)** — Left Navigation Rail, realistic sculpted matte 88-key keyboard visualizer with under-key RGB glow, live color-swatch preset cards, instant apply, dynamic tonal accents matching your active palette, and automatic GTK 3 fallback if PySide6 is not installed.
 - **All 11 Hardware Built-in Modes (`0x88` / `0x89`)** — full brightness, speed, direction, color, colorful toggle, and factory reset support.
 - **Autostart Background Service (`systemd --user`)** — automatically starts your favorite live animation or color theme on login and seamlessly reconnects whenever you plug the keyboard USB cable back in.
 
@@ -24,10 +24,10 @@ Native Linux userspace RGB driver, custom color-combination engine, real-time an
 
 - Linux kernel with `hidraw` (standard on all Linux distributions)
 - Python 3.8+
-- **Optional (for GUI):** PyGObject + GTK 3
-  - Arch / CachyOS / Manjaro: `sudo pacman -S python-gobject gtk3`
-  - Debian / Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0`
-  - Fedora: `sudo dnf install python3-gobject gtk3`
+- **Optional (for GUI):** PySide6 / Qt 6 (recommended, Material Design 3 UI) or PyGObject + GTK 3 (automatic fallback)
+  - Arch / CachyOS / Manjaro: `sudo pacman -S pyside6` *(or `python-gobject gtk3`)*
+  - Debian / Ubuntu: `sudo apt install python3-pyside6.qtwidgets` *(or `python3-gi gir1.2-gtk-3.0`)*
+  - Fedora: `sudo dnf install python3-pyside6` *(or `python3-gobject gtk3`)*
 - Keyboard connected via **USB cable** (`1a2c:2002`)
 
 ---

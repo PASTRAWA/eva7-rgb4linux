@@ -23,6 +23,7 @@ from eva7_rgb.effects import (
     rgb_to_hex,
 )
 from eva7_rgb.keymap import KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
+from eva7_rgb.m3_theme import build_m3_dark_palette, build_qss, extract_seed_hue
 from eva7_rgb.protocol import HW_MODES, _make_report
 from eva7_rgb.service import (
     _build_static_frame,
@@ -148,6 +149,18 @@ class TestAudioVisualizer(unittest.TestCase):
                 for led, (r, g, b) in frame.items():
                     self.assertIn(led, KEYS_BY_LED)
                     self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+
+
+class TestM3Theme(unittest.TestCase):
+    def test_seed_hue_and_palette_generation(self):
+        hue = extract_seed_hue([(0, 240, 255), (0, 0, 0)])
+        self.assertTrue(0.45 <= hue <= 0.55)
+        pal = build_m3_dark_palette(hue)
+        self.assertTrue(pal.surface.startswith("#"))
+        self.assertTrue(pal.primary.startswith("#"))
+        qss = build_qss(pal)
+        self.assertIn(pal.primary, qss)
+        self.assertIn("QFrame#NavRail", qss)
 
 
 if __name__ == "__main__":

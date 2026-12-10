@@ -374,9 +374,19 @@ def cmd_autostart(args: argparse.Namespace) -> int:
     return 2
 
 
-def cmd_gui(_args: argparse.Namespace) -> int:
-    from .gui import run_gui
-    run_gui()
+def cmd_gui(args: argparse.Namespace) -> int:
+    backend = getattr(args, "backend", "auto")
+    if backend in ("auto", "qt"):
+        try:
+            from .gui_qt import run_gui as run_qt_gui
+            run_qt_gui()
+            return 0
+        except ImportError:
+            if backend == "qt":
+                print("PySide6 kurulu değil. Kurmak için: sudo pacman -S pyside6 (veya pip install PySide6)", file=sys.stderr)
+                return 1
+    from .gui import run_gui as run_gtk_gui
+    run_gtk_gui()
     return 0
 
 
@@ -389,7 +399,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Klavye bağlantı ve hidraw izin durumunu göster").set_defaults(func=cmd_status)
     sub.add_parser("list", help="Tüm hazır renk kombinasyonlarını, animasyonları ve modları listele").set_defaults(func=cmd_list)
-    sub.add_parser("gui", help="Grafik arayüzü (GTK3) başlat").set_defaults(func=cmd_gui)
+    sgui = sub.add_parser("gui", help="Grafik arayüzü başlat (Material 3 PySide6, yoksa GTK3)")
+    sgui.add_argument("--backend", choices=["auto", "qt", "gtk"], default="auto", help="Arayüz motoru (varsayılan: auto)")
+    sgui.set_defaults(func=cmd_gui)
     sub.add_parser("daemon", help="Otomatik başlatma arka plan servisini çalıştır (systemd kullanır)").set_defaults(func=cmd_daemon)
     sub.add_parser("reset", help="Klavyeyi fabrika aydınlatma ayarlarına sıfırla").set_defaults(func=cmd_reset)
 
