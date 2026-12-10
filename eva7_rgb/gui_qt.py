@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -414,13 +415,83 @@ class ColorSwatchButton(QPushButton):
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._label)
 
 
+# Authentic GamePower EVA 7 Turkish-Q ISO legends (led -> (primary, secondary, align))
+# align: "tl" = north-left shine-through, "tc" = north-center, "c" = center
+EVA7_TR_LEGENDS: Dict[int, Tuple[str, str, str]] = {
+    0: ("Esc", "2.4G", "tl"),
+    1: ("F1", "BT1", "tc"),
+    2: ("F2", "BT2", "tc"),
+    3: ("F3", "BT3", "tc"),
+    4: ("F4", "HOME", "tc"),
+    5: ("F5", "■", "tc"),
+    6: ("F6", "«", "tc"),
+    7: ("F7", "▸‖", "tc"),
+    8: ("F8", "»", "tc"),
+    9: ("F9", "FIND", "tc"),
+    10: ("F10", "MUTE", "tc"),
+    11: ("F11", "VOL-", "tc"),
+    12: ("F12", "VOL+", "tc"),
+    13: ("PrtSc", "", "tc"),
+    14: ("ScrLk", "", "tc"),
+    15: ("Pause", "PWR", "tc"),
+    16: ('"', "é", "tl"),
+    17: ("1", "!", "tl"),
+    18: ("2", "' £", "tl"),
+    19: ("3", "^ #", "tl"),
+    20: ("4", "+ $", "tl"),
+    21: ("5", "% ½", "tl"),
+    22: ("6", "&", "tl"),
+    23: ("7", "/ {", "tl"),
+    24: ("8", "( [", "tl"),
+    25: ("9", ") ]", "tl"),
+    26: ("0", "= }", "tl"),
+    27: ("*", "? \\", "tl"),
+    28: ("-", "_", "tl"),
+    29: ("←", "", "tc"),
+    30: ("Ins", "", "tc"),
+    31: ("Home", "", "tc"),
+    32: ("PgUp", "", "tc"),
+    37: ("Tab", "↹", "tl"),
+    38: ("Q", "@", "tl"),
+    40: ("E", "€", "tl"),
+    48: ("Ğ", "¨", "tl"),
+    49: ("Ü", "~", "tl"),
+    50: (",", "; `", "tl"),
+    51: ("Del", "", "tc"),
+    52: ("End", "REC", "tc"),
+    53: ("PgDn", "", "tc"),
+    58: ("Caps", "", "tl"),
+    68: ("Ş", "´", "tl"),
+    69: ("İ", "", "tl"),
+    70: ("Enter", "↵", "tc"),
+    75: ("Shift", "⇧", "tl"),
+    76: ("<", "> |", "tl"),
+    86: (".", ":", "tl"),
+    88: ("Shift", "⇧", "tc"),
+    89: ("▲", "", "tc"),
+    94: ("Ctrl", "", "tl"),
+    95: ("⊞", "", "tc"),
+    96: ("Alt", "", "tl"),
+    98: ("", "", "c"),  # Clean blank convex spacebar like real EVA 7
+    100: ("AltGr", "", "tc"),
+    101: ("Fn", "", "tc"),
+    102: ("▤", "", "tc"),
+    103: ("Ctrl", "", "tc"),
+    104: ("◄", "", "tc"),
+    105: ("▼", "", "tc"),
+    106: ("►", "", "tc"),
+}
+
+
 class SculptedKeyboardWidget(QWidget):
-    """Realistic sculpted matte EVA 7 88-key visualizer with under-key RGB spill."""
+    """Photo-accurate GamePower EVA 7 (Turkish-Q ISO) floating-key gunmetal visualizer."""
 
     key_painted = Signal(int)
 
-    CANVAS_W = 608.0
-    CANVAS_H = 250.0
+    CANVAS_W = 616.0
+    CANVAS_H = 240.0
+    OX_SHIFT = 8.0
+    OY_SHIFT = -26.0
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -429,7 +500,7 @@ class SculptedKeyboardWidget(QWidget):
         self.paint_enabled = False
         self._dragging = False
         self._hovered_led: Optional[int] = None
-        self.setMinimumHeight(245)
+        self.setMinimumHeight(262)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setMouseTracking(True)
 
@@ -444,19 +515,63 @@ class SculptedKeyboardWidget(QWidget):
             self.update()
 
     def _transform(self) -> Tuple[float, float, float]:
-        pad_x, pad_y = 14.0, 10.0
+        pad_x, pad_y = 14.0, 8.0
         scale = min((self.width() - pad_x * 2) / self.CANVAS_W, (self.height() - pad_y * 2) / self.CANVAS_H)
         scale = max(0.4, scale)
         ox = (self.width() - self.CANVAS_W * scale) / 2.0
         oy = (self.height() - self.CANVAS_H * scale) / 2.0
         return scale, ox, oy
 
+    def _visual_rect(self, k) -> QRectF:
+        """Map KeyInfo to authentic Turkish-Q ISO visual rect on the gunmetal deck."""
+        if k.led == 50:
+            # ISO Turkish ', ;' sits on Home row (Row 3) right after 'İ'
+            return QRectF(416.0 + self.OX_SHIFT, 143.0 + self.OY_SHIFT, 31.0, 30.0)
+        if k.led == 70:
+            # ISO Enter bounding box (rendered as L-shape path)
+            return QRectF(440.0 + self.OX_SHIFT, 111.0 + self.OY_SHIFT, 46.0, 62.0)
+        h = 30.0  # Uniform physical keycap height (30px)
+        return QRectF(float(k.x) + self.OX_SHIFT, float(k.y) + self.OY_SHIFT, float(k.w), h)
+
+    @staticmethod
+    def _iso_enter_path(r: QRectF, inset_l: float = 0.0, inset_t: float = 0.0, inset_r: float = 0.0, inset_b: float = 0.0, rad: float = 3.8) -> QPainterPath:
+        """Construct the authentic L-shaped Turkish-Q ISO Enter polygon with rounded corners."""
+        x0 = r.left() + inset_l
+        y0 = r.top() + inset_t
+        x1 = r.right() - inset_r
+        y1 = r.bottom() - inset_b
+        # Step inward for lower leg: 8px narrower on the left side
+        step_x = r.left() + 8.0 + inset_l
+        step_y = r.top() + 30.5 - inset_b * 0.35
+
+        path = QPainterPath()
+        path.moveTo(x0 + rad, y0)
+        path.lineTo(x1 - rad, y0)
+        path.quadTo(x1, y0, x1, y0 + rad)
+        path.lineTo(x1, y1 - rad)
+        path.quadTo(x1, y1, x1 - rad, y1)
+        path.lineTo(step_x + rad, y1)
+        path.quadTo(step_x, y1, step_x, y1 - rad)
+        path.lineTo(step_x, step_y + rad * 0.6)
+        path.quadTo(step_x, step_y, step_x - rad * 0.6, step_y)
+        path.lineTo(x0 + rad, step_y)
+        path.quadTo(x0, step_y, x0, step_y - rad)
+        path.lineTo(x0, y0 + rad)
+        path.quadTo(x0, y0, x0 + rad, y0)
+        path.closeSubpath()
+        return path
+
     def _hit_test(self, px: float, py: float) -> Optional[int]:
         scale, ox, oy = self._transform()
         kx = (px - ox) / scale
-        ky = (py - oy) / scale + 28.0
+        ky = (py - oy) / scale
+        pt = QPointF(kx, ky)
         for k in KEYS:
-            if k.x <= kx <= k.x + k.w and k.y <= ky <= k.y + k.h:
+            vr = self._visual_rect(k)
+            if k.led == 70:
+                if self._iso_enter_path(vr).contains(pt):
+                    return k.led
+            elif vr.contains(pt):
                 return k.led
         return None
 
@@ -489,6 +604,164 @@ class SculptedKeyboardWidget(QWidget):
             self.update()
         super().leaveEvent(event)
 
+    def _draw_chassis(self, p: QPainter) -> None:
+        """Draw the floating-key brushed gunmetal aluminum GamePower EVA 7 chassis."""
+        # Soft ambient drop shadow beneath the keyboard body
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 0, 0, 115))
+        p.drawRoundedRect(QRectF(2.5, 4.5, self.CANVAS_W - 2.0, self.CANVAS_H - 1.5), 14, 14)
+
+        # Main anodized gunmetal aluminum body
+        body_rect = QRectF(1.0, 1.0, self.CANVAS_W - 2.0, self.CANVAS_H - 4.0)
+        body_grad = QLinearGradient(0, 0, 0, self.CANVAS_H)
+        body_grad.setColorAt(0.0, QColor("#454952"))
+        body_grad.setColorAt(0.06, QColor("#363a42"))
+        body_grad.setColorAt(0.84, QColor("#2b2e36"))
+        body_grad.setColorAt(0.93, QColor("#21242b"))
+        body_grad.setColorAt(1.0, QColor("#17191f"))
+        p.setBrush(QBrush(body_grad))
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1.0))
+        p.drawRoundedRect(body_rect, 11.5, 11.5)
+
+        # Horizontal brushed aluminum metallic highlight band
+        sheen = QLinearGradient(0, 0, self.CANVAS_W, 0)
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 4))
+        sheen.setColorAt(0.28, QColor(255, 255, 255, 14))
+        sheen.setColorAt(0.55, QColor(255, 255, 255, 4))
+        sheen.setColorAt(0.82, QColor(255, 255, 255, 12))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 3))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(sheen))
+        p.drawRoundedRect(body_rect.adjusted(1.5, 1.5, -1.5, -10.0), 10.0, 10.0)
+
+        # Sloped front aluminum chin bevel (distinctive EVA 7 lower lip)
+        chin_rect = QRectF(4.0, self.CANVAS_H - 18.0, self.CANVAS_W - 8.0, 12.0)
+        chin_grad = QLinearGradient(0, chin_rect.top(), 0, chin_rect.bottom())
+        chin_grad.setColorAt(0.0, QColor(255, 255, 255, 16))
+        chin_grad.setColorAt(0.45, QColor(255, 255, 255, 4))
+        chin_grad.setColorAt(1.0, QColor(0, 0, 0, 75))
+        p.setBrush(QBrush(chin_grad))
+        p.drawRoundedRect(chin_rect, 5.0, 5.0)
+
+        # Top-left hardware power switch (ON/OFF) & 3 status indicator LEDs between Esc and F1
+        sw_track = QRectF(52.5, 13.5, 19.0, 5.6)
+        p.setBrush(QColor("#14161b"))
+        p.setPen(QPen(QColor(255, 255, 255, 26), 0.7))
+        p.drawRoundedRect(sw_track, 2.8, 2.8)
+        # Switch toggle nub (ON position on left)
+        p.setBrush(QColor("#525764"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(53.5, 14.3, 8.2, 4.0), 2.0, 2.0)
+
+        micro_f = QFont(self.font())
+        micro_f.setPointSizeF(4.0)
+        micro_f.setWeight(QFont.Weight.DemiBold)
+        p.setFont(micro_f)
+        p.setPen(QColor(185, 192, 204, 150))
+        p.drawText(QRectF(49.0, 19.5, 13.0, 6.0), Qt.AlignmentFlag.AlignCenter, "ON")
+        p.drawText(QRectF(62.0, 19.5, 14.0, 6.0), Qt.AlignmentFlag.AlignCenter, "OFF")
+
+        # 3 vertical indicator LEDs (Caps / Lock / Wireless)
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, lx in enumerate((53.5, 60.5, 67.5)):
+            led_rect = QRectF(lx, 27.5, 3.0, 7.5)
+            # Subtle cool blue indicator glow like photo
+            glow = QRadialGradient(lx + 1.5, 31.2, 5.5)
+            glow.setColorAt(0.0, QColor(90, 155, 255, 115 if i == 2 else 65))
+            glow.setColorAt(1.0, QColor(90, 155, 255, 0))
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(QPointF(lx + 1.5, 31.2), 5.5, 5.5)
+
+            p.setBrush(QColor(140, 195, 255, 215 if i == 2 else 115))
+            p.drawRoundedRect(led_rect, 1.3, 1.3)
+
+        # Right-side open gunmetal plate badge (above arrow cluster, matching EVA 7 balance)
+        cx, cy = 553.5, 132.5
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(232, 236, 244, 185))
+        p.drawEllipse(QPointF(cx, cy), 8.6, 8.6)
+        p.setBrush(QColor("#2f323a"))
+        p.drawEllipse(QPointF(cx - 1.2, cy - 0.6), 5.4, 5.4)
+        p.setBrush(QColor(232, 236, 244, 210))
+        badge_f = QFont(self.font())
+        badge_f.setPointSizeF(4.6)
+        badge_f.setWeight(QFont.Weight.Bold)
+        p.setFont(badge_f)
+        p.setPen(QColor(232, 236, 244, 210))
+        p.drawText(QRectF(cx - 12.0, cy - 5.5, 24.0, 11.0), Qt.AlignmentFlag.AlignCenter, "7")
+
+    def _draw_keycap_legends(
+        self, p: QPainter, k, face_rect: QRectF, r: int, g: int, b: int, lit: bool
+    ) -> None:
+        primary, secondary, align = EVA7_TR_LEGENDS.get(k.led, (k.name, "", "tl"))
+        if not primary and not secondary:
+            return
+
+        if lit:
+            # Shine-through laser-etched translucent legend: crisp luminous core + soft optical bloom
+            bloom_col = QColor(r, g, b, 95)
+            lr = min(255, int(r * 0.72 + 255 * 0.28))
+            lg = min(255, int(g * 0.72 + 255 * 0.28))
+            lb = min(255, int(b * 0.72 + 255 * 0.28))
+            core_col = QColor(lr, lg, lb, 248)
+            sub_col = QColor(
+                min(255, int(r * 0.58 + 205 * 0.42)),
+                min(255, int(g * 0.58 + 205 * 0.42)),
+                min(255, int(b * 0.58 + 205 * 0.42)),
+                180,
+            )
+        else:
+            bloom_col = None
+            core_col = QColor(112, 116, 128, 170)
+            sub_col = QColor(90, 94, 105, 130)
+
+        prim_font = QFont(self.font())
+        prim_font.setWeight(QFont.Weight.DemiBold)
+        if len(primary) >= 5:
+            prim_font.setPointSizeF(5.5)
+        elif len(primary) >= 3:
+            prim_font.setPointSizeF(6.2)
+        elif primary in ("▲", "▼", "◄", "►"):
+            prim_font.setPointSizeF(6.6)
+        elif primary == "←":
+            prim_font.setPointSizeF(9.0)
+        else:
+            prim_font.setPointSizeF(7.6)
+
+        if k.led == 70:
+            # Place ISO Enter legend cleanly inside the upper-right bar
+            text_rect = QRectF(face_rect.left() + 2.0, face_rect.top() + 3.0, face_rect.width() - 4.0, 22.0)
+            flags = Qt.AlignmentFlag.AlignCenter
+        elif align == "tl":
+            text_rect = QRectF(face_rect.left() + 2.6, face_rect.top() + 1.0, face_rect.width() - 4.0, 12.0)
+            flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        else:
+            top_h = 12.0 if secondary else face_rect.height() - 1.0
+            text_rect = QRectF(face_rect.left() + 1.0, face_rect.top() + 0.8, face_rect.width() - 2.0, top_h)
+            flags = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+
+        p.setFont(prim_font)
+        if bloom_col is not None:
+            p.setPen(bloom_col)
+            p.drawText(text_rect.translated(0.0, 0.5), flags, primary)
+            p.drawText(text_rect.translated(0.5, 0.0), flags, primary)
+        p.setPen(core_col)
+        p.drawText(text_rect, flags, primary)
+
+        if secondary and k.led != 70:
+            sub_font = QFont(self.font())
+            sub_font.setWeight(QFont.Weight.Medium)
+            sub_font.setPointSizeF(4.6 if len(secondary) >= 3 else 5.2)
+            p.setFont(sub_font)
+            p.setPen(sub_col)
+            sub_rect = QRectF(face_rect.left() + 2.4, face_rect.bottom() - 9.8, face_rect.width() - 4.8, 9.0)
+            sub_flags = (
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                if align == "tl"
+                else Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+            )
+            p.drawText(sub_rect, sub_flags, secondary)
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -498,82 +771,119 @@ class SculptedKeyboardWidget(QWidget):
         p.translate(ox, oy)
         p.scale(scale, scale)
 
-        # Outer anodized matte chassis
-        chassis_grad = QLinearGradient(0, 0, 0, self.CANVAS_H)
-        chassis_grad.setColorAt(0.0, QColor("#1b1d24"))
-        chassis_grad.setColorAt(1.0, QColor("#12141a"))
-        p.setBrush(QBrush(chassis_grad))
-        p.setPen(QPen(QColor(255, 255, 255, 24), 1.2))
-        p.drawRoundedRect(QRectF(0, 0, self.CANVAS_W, self.CANVAS_H), 14, 14)
-
-        # Recessed switch plate
-        p.setBrush(QColor("#0c0d11"))
-        p.setPen(QPen(QColor(0, 0, 0, 120), 1.0))
-        p.drawRoundedRect(QRectF(4, 6, self.CANVAS_W - 8, self.CANVAS_H - 12), 10, 10)
-
-        base_font = QFont(self.font())
-        base_font.setWeight(QFont.Weight.DemiBold)
+        # 1) Exposed brushed gunmetal aluminum floating-key chassis
+        self._draw_chassis(p)
 
         br_scale = self.brightness / 255.0
+        key_data = []
         for k in KEYS:
             raw_r, raw_g, raw_b = self.key_colors.get(k.led, (0, 0, 0))
             r = int(raw_r * br_scale)
             g = int(raw_g * br_scale)
             b = int(raw_b * br_scale)
-            ky = k.y - 28.0
-            lit = (r + g + b) > 12
+            vr = self._visual_rect(k)
+            lit = (r + g + b) > 10
+            key_data.append((k, vr, r, g, b, lit))
 
-            # 1) Soft under-key LED spill on the switch plate
+        # 2) PASS 1 — Floating-key RGB light pools bleeding onto the gunmetal aluminum plate
+        #    Drawn BEFORE the opaque keycaps so light naturally emanates from under each switch!
+        p.save()
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(3.0, 3.0, self.CANVAS_W - 6.0, self.CANVAS_H - 18.0), 10.0, 10.0)
+        p.setClipPath(clip_path)
+        p.setPen(Qt.PenStyle.NoPen)
+        for k, vr, r, g, b, lit in key_data:
+            if not lit:
+                continue
+            cx = vr.center().x()
+            cy = vr.center().y()
+            # Elliptical soft ambient pool on brushed gunmetal deck (proportional even on Spacebar)
+            rad_x = vr.width() * 0.56 + 7.5
+            rad_y = vr.height() * 0.62 + 7.5
+            p.save()
+            p.translate(cx, cy)
+            p.scale(rad_x / 20.0, rad_y / 20.0)
+            pool = QRadialGradient(0.0, 0.0, 20.0)
+            pool.setColorAt(0.0, QColor(r, g, b, 150))
+            pool.setColorAt(0.55, QColor(r, g, b, 72))
+            pool.setColorAt(1.0, QColor(r, g, b, 0))
+            p.setBrush(QBrush(pool))
+            p.drawEllipse(QPointF(0.0, 0.0), 20.0, 20.0)
+            p.restore()
+
+            # Brighter north/south switch-gap LED glow directly along the keycap base perimeter
+            gap_rect = vr.adjusted(-1.7, -1.9, 1.7, 1.9)
+            p.setBrush(QColor(r, g, b, 132))
+            if k.led == 70:
+                p.drawPath(self._iso_enter_path(gap_rect, rad=4.6))
+            else:
+                p.drawRoundedRect(gap_rect, 5.0, 5.0)
+        p.restore()
+
+        # 3) PASS 2 — Opaque 3D sculpted matte-black OEM keycaps on top of the light pools
+        for k, vr, r, g, b, lit in key_data:
+            is_iso_enter = (k.led == 70)
+            is_space = (k.led == 98)
+
+            # 3a) Grounded contact shadow on the gunmetal deck
+            shadow_r = vr.translated(0.0, 1.8)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(6, 7, 10, 215))
+            if is_iso_enter:
+                p.drawPath(self._iso_enter_path(shadow_r, rad=4.2))
+            else:
+                p.drawRoundedRect(shadow_r, 4.4, 4.4)
+
+            # 3b) Matte black tapered keycap skirt (NO neon wireframe border!)
+            skirt_grad = QLinearGradient(0, vr.top(), 0, vr.bottom())
+            skirt_grad.setColorAt(0.0, QColor(42, 44, 51))
+            skirt_grad.setColorAt(0.28, QColor(24, 26, 31))
+            skirt_grad.setColorAt(1.0, QColor(12, 13, 17))
+            p.setBrush(QBrush(skirt_grad))
+            # Subtle ambient RGB bounce on outer bevel only (very restrained)
             if lit:
-                outer_glow = QRectF(k.x - 2.6, ky - 2.2, k.w + 5.2, k.h + 5.0)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(r, g, b, 68))
-                p.drawRoundedRect(outer_glow, 6.5, 6.5)
+                bevel_pen = QPen(QColor(min(255, 36 + int(r * 0.25)), min(255, 38 + int(g * 0.25)), min(255, 44 + int(b * 0.25)), 165), 0.75)
+            else:
+                bevel_pen = QPen(QColor(10, 11, 14, 210), 0.75)
+            p.setPen(bevel_pen)
+            if is_iso_enter:
+                p.drawPath(self._iso_enter_path(vr, rad=3.8))
+            else:
+                p.drawRoundedRect(vr, 4.0, 4.0)
 
-                inner_glow = QRectF(k.x - 1.1, ky - 0.8, k.w + 2.2, k.h + 2.2)
-                p.setBrush(QColor(r, g, b, 155))
-                p.drawRoundedRect(inner_glow, 5.2, 5.2)
+            # 3c) Asymmetric inset sculpted top face (OEM profile: thinner top bevel, thicker front skirt)
+            face_rect = QRectF(vr.left() + 3.2, vr.top() + 2.0, vr.width() - 6.4, vr.height() - 7.4)
+            if is_space:
+                # Convex spacebar ridge highlight
+                face_grad = QLinearGradient(0, face_rect.top(), 0, face_rect.bottom())
+                face_grad.setColorAt(0.0, QColor(36, 38, 45))
+                face_grad.setColorAt(0.45, QColor(50, 53, 61))
+                face_grad.setColorAt(1.0, QColor(26, 28, 34))
+            else:
+                # Concave cylindrical matte dish
+                face_grad = QLinearGradient(0, face_rect.top(), 0, face_rect.bottom())
+                face_grad.setColorAt(0.0, QColor(33, 35, 42))
+                face_grad.setColorAt(0.55, QColor(26, 28, 34))
+                face_grad.setColorAt(1.0, QColor(41, 44, 52))
 
-            # 2) Sculpted matte keycap skirt (base bevel with subtle RGB bounce)
-            skirt_rect = QRectF(k.x, ky, k.w, k.h)
-            skirt_r = min(255, 22 + int(r * 0.14))
-            skirt_g = min(255, 24 + int(g * 0.14))
-            skirt_b = min(255, 30 + int(b * 0.14))
-            p.setBrush(QColor(skirt_r, skirt_g, skirt_b))
-            rim_alpha = 185 if lit else 40
-            rim_col = QColor(r, g, b, rim_alpha) if lit else QColor(255, 255, 255, 32)
-            p.setPen(QPen(rim_col, 0.9))
-            p.drawRoundedRect(skirt_rect, 4.5, 4.5)
+            p.setBrush(QBrush(face_grad))
+            p.setPen(QPen(QColor(255, 255, 255, 22), 0.6))
+            if is_iso_enter:
+                p.drawPath(self._iso_enter_path(vr, inset_l=3.2, inset_t=2.0, inset_r=3.2, inset_b=5.4, rad=2.8))
+            else:
+                p.drawRoundedRect(face_rect, 2.8, 2.8)
 
-            # 3) Matte top keycap dish (slightly inset & shifted up for 3D sculpted look)
-            cap_rect = QRectF(k.x + 2.2, ky + 1.4, k.w - 4.4, k.h - 4.8)
-            cap_grad = QLinearGradient(0, cap_rect.top(), 0, cap_rect.bottom())
-            cap_grad.setColorAt(0.0, QColor(36 + int(r * 0.06), 39 + int(g * 0.06), 47 + int(b * 0.06)))
-            cap_grad.setColorAt(1.0, QColor(25 + int(r * 0.05), 27 + int(g * 0.05), 34 + int(b * 0.05)))
-            p.setBrush(QBrush(cap_grad))
-            p.setPen(QPen(QColor(255, 255, 255, 18), 0.6))
-            p.drawRoundedRect(cap_rect, 3.2, 3.2)
-
-            # Hover ring when in painter mode
+            # 3d) Subtle painter hover indicator
             if self.paint_enabled and self._hovered_led == k.led:
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(255, 255, 255, 215), 1.6))
-                p.drawRoundedRect(skirt_rect, 4.5, 4.5)
+                p.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
+                if is_iso_enter:
+                    p.drawPath(self._iso_enter_path(vr, rad=3.8))
+                else:
+                    p.drawRoundedRect(vr, 4.0, 4.0)
 
-            # 4) Shine-through key legend tinted by LED color
-            if lit:
-                # Blend key RGB toward clean white so every hue stays legible
-                lr = int(r * 0.62 + 255 * 0.38)
-                lg = int(g * 0.62 + 255 * 0.38)
-                lb = int(b * 0.62 + 255 * 0.38)
-                legend_col = QColor(lr, lg, lb)
-            else:
-                legend_col = QColor(125, 130, 145)
-
-            base_font.setPointSizeF(6.8 if len(k.name) > 3 else 8.2)
-            p.setFont(base_font)
-            p.setPen(legend_col)
-            p.drawText(cap_rect, Qt.AlignmentFlag.AlignCenter, k.name)
+            # 3e) Authentic north-facing shine-through Turkish-Q legends
+            self._draw_keycap_legends(p, k, face_rect, r, g, b, lit)
 
         p.restore()
 
