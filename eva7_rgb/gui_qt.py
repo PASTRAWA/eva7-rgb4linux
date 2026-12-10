@@ -1,5 +1,6 @@
 """Material Design 3 Dark + Dynamic Material You PySide6 (Qt 6) GUI for GamePower EVA 7."""
 
+import colorsys
 import json
 import math
 import os
@@ -8,7 +9,7 @@ import threading
 import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QObject
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -88,7 +89,7 @@ def _preset_preview_colors(key: str) -> List[RGB]:
 
 
 class WorkerSignals(QObject):
-    frame_ready = Signal(dict)
+    frame_ready = Signal(object)
     status_text = Signal(str)
 
 
@@ -424,6 +425,7 @@ class SculptedKeyboardWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.key_colors: Dict[int, RGB] = STATIC_PRESETS["cyberpunk"]["fn"]()
+        self.brightness: int = 255
         self.paint_enabled = False
         self._dragging = False
         self._hovered_led: Optional[int] = None
@@ -434,6 +436,12 @@ class SculptedKeyboardWidget(QWidget):
     def set_frame(self, colors: Dict[int, RGB]) -> None:
         self.key_colors = dict(colors)
         self.update()
+
+    def set_brightness(self, brightness: int) -> None:
+        val = max(0, min(255, int(brightness)))
+        if val != self.brightness:
+            self.brightness = val
+            self.update()
 
     def _transform(self) -> Tuple[float, float, float]:
         pad_x, pad_y = 14.0, 10.0
@@ -506,8 +514,12 @@ class SculptedKeyboardWidget(QWidget):
         base_font = QFont(self.font())
         base_font.setWeight(QFont.Weight.DemiBold)
 
+        br_scale = self.brightness / 255.0
         for k in KEYS:
-            r, g, b = self.key_colors.get(k.led, (0, 0, 0))
+            raw_r, raw_g, raw_b = self.key_colors.get(k.led, (0, 0, 0))
+            r = int(raw_r * br_scale)
+            g = int(raw_g * br_scale)
+            b = int(raw_b * br_scale)
             ky = k.y - 28.0
             lit = (r + g + b) > 12
 
@@ -606,6 +618,11 @@ class Eva7MaterialWindow(QMainWindow):
         self._signals.frame_ready.connect(self._on_worker_frame)
         self._signals.status_text.connect(self._set_message)
 
+        self._hw_preview_t0 = time.monotonic()
+        self._hw_preview_timer = QTimer(self)
+        self._hw_preview_timer.setInterval(40)
+        self._hw_preview_timer.timeout.connect(self._tick_hw_preview)
+
         self._m3: M3Palette = build_m3_dark_palette(0.60)
         self._nav_buttons: List[NavRailButton] = []
         self._preset_cards: Dict[str, SwatchCard] = {}
@@ -619,8 +636,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         self._build_ui()
         self._apply_dynamic_theme(PALETTES["cyberpunk"], force=True)
-        self._restore_saved_state()
         self._try_connect()
+        self._restore_saved_state()
 
     def _load_custom_map(self) -> Dict[int, RGB]:
         try:
@@ -1230,7 +1247,11 @@ class Eva7MaterialWindow(QMainWindow):
     def _set_message(self, text: str) -> None:
         self.msg_lbl.setText(text)
 
-    def _on_worker_frame(self, frame: dict) -> None:
+    def _on_worker_frame(self, frame: object) -> None:
+        if not isinstance(frame, dict):
+            return
+        if self._active_kind not in ("anim", "audio") or self._anim_stop.is_set():
+            return
         self.current_frame = frame
         self.canvas.set_frame(frame)
 
@@ -1265,6 +1286,7 @@ class Eva7MaterialWindow(QMainWindow):
     def _on_brightness_changed(self, value: int) -> None:
         self.brightness = int(value)
         self.bright_val_lbl.setText(f"%{int(round(value * 100 / 255))}")
+        self.canvas.set_brightness(self.brightness)
         if not self.connected:
             return
         if self._active_kind in ("anim", "audio"):
@@ -1289,6 +1311,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._send_static_frame(self.current_frame, save=False, quiet=True)
 
     def _stop_live_worker(self) -> None:
+        if self._hw_preview_timer.isActive():
+            self._hw_preview_timer.stop()
         if self._anim_thread and self._anim_thread.is_alive():
             self._anim_stop.set()
             self._anim_thread.join(timeout=0.7)
@@ -1582,6 +1606,82 @@ class Eva7MaterialWindow(QMainWindow):
         self._refresh_chip_group(self._hw_dir_chips, d)
         self._apply_hw_mode()
 
+    def _render_hw_preview_frame(self, t: float) -> Dict[int, RGB]:
+        mode = self._selected_hw_mode
+        base = self.hw_color.rgb
+        speed = 0.45 + (self.hw_speed.value() * 0.35)
+        colorful = self.hw_colorful.isChecked()
+        direction = -1.0 if self._selected_hw_dir else 1.0
+        frame: Dict[int, RGB] = {}
+
+        if mode == "custom":
+            return dict(self.painter_frame)
+        if mode == "always-on":
+            return {k.led: base for k in KEYS}
+
+        for k in KEYS:
+            nx = (k.x + k.w * 0.5) / 600.0
+            ny = (k.y - 38.0 + k.h * 0.5) / 230.0
+            if mode == "heartbeat":
+                pulse = 0.12 + 0.88 * (0.5 + 0.5 * math.sin(t * speed * 2.2)) ** 1.6
+                if colorful:
+                    r, g, b = colorsys.hsv_to_rgb((t * speed * 0.12) % 1.0, 0.92, pulse)
+                    frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+                else:
+                    frame[k.led] = (int(base[0] * pulse), int(base[1] * pulse), int(base[2] * pulse))
+            elif mode == "spectrum":
+                r, g, b = colorsys.hsv_to_rgb((t * speed * 0.14) % 1.0, 0.95, 1.0)
+                frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+            elif mode == "rotating-storm":
+                ang = math.atan2(ny - 0.5, nx - 0.5) / (2.0 * math.pi)
+                hue = (ang * direction + t * speed * 0.28) % 1.0
+                r, g, b = colorsys.hsv_to_rgb(hue, 0.95, 1.0)
+                frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+            elif mode == "horse-running":
+                hue = (nx * 0.9 - direction * t * speed * 0.35) % 1.0
+                r, g, b = colorsys.hsv_to_rgb(hue, 0.95, 1.0)
+                frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+            elif mode == "starry-dots":
+                tw = 0.5 + 0.5 * math.sin(t * speed * 3.0 + k.led * 1.73)
+                v = tw ** 4.0
+                if colorful:
+                    r, g, b = colorsys.hsv_to_rgb(((k.led * 0.07) + t * 0.08) % 1.0, 0.9, v)
+                    frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+                else:
+                    frame[k.led] = (int(base[0] * v), int(base[1] * v), int(base[2] * v))
+            elif mode == "shock-wave":
+                dist = math.hypot(nx - 0.5, (ny - 0.5) * 0.6)
+                ring = max(0.0, 1.0 - abs(((t * speed * 0.45) % 1.0) - dist) * 5.0)
+                if colorful:
+                    r, g, b = colorsys.hsv_to_rgb((dist + t * 0.2) % 1.0, 0.92, ring)
+                    frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+                else:
+                    frame[k.led] = (int(base[0] * ring), int(base[1] * ring), int(base[2] * ring))
+            else:
+                # Reactive / sweep modes (lightning, no-trace, almost-triggered)
+                wave = 0.5 + 0.5 * math.sin(nx * 6.0 - t * speed * 3.2 + ny * 2.0)
+                v = 0.15 + 0.85 * (wave ** 2.5)
+                if colorful:
+                    r, g, b = colorsys.hsv_to_rgb((nx * 0.7 + t * 0.2) % 1.0, 0.9, v)
+                    frame[k.led] = (int(r * 255), int(g * 255), int(b * 255))
+                else:
+                    frame[k.led] = (int(base[0] * v), int(base[1] * v), int(base[2] * v))
+        return frame
+
+    def _tick_hw_preview(self) -> None:
+        if self._active_kind != "hw":
+            self._hw_preview_timer.stop()
+            return
+        frame = self._render_hw_preview_frame(time.monotonic() - self._hw_preview_t0)
+        self.current_frame = frame
+        self.canvas.set_frame(frame)
+
+    def _start_hw_preview(self) -> None:
+        self._hw_preview_t0 = time.monotonic()
+        self._tick_hw_preview()
+        if self._selected_hw_mode not in ("always-on", "custom"):
+            self._hw_preview_timer.start()
+
     def _apply_hw_mode(self) -> None:
         self._stop_live_worker()
         self._user_stopped = False
@@ -1589,6 +1689,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_autostart_buttons()
         self._active_kind = "hw"
         self._apply_dynamic_theme([self.hw_color.rgb])
+        self._start_hw_preview()
         meta = HW_MODES[self._selected_hw_mode]
         if not self.connected:
             self._set_message(f"Önizleme: {meta['label']} (donanım modu için USB gerekli)")
@@ -1724,6 +1825,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.bright_slider.setValue(self.brightness)
         self.bright_slider.blockSignals(False)
         self.bright_val_lbl.setText(f"%{int(round(self.brightness * 100 / 255))}")
+        self.canvas.set_brightness(self.brightness)
 
         kind = cfg.get("kind")
         if kind == "animate":
@@ -1749,6 +1851,11 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
             self._apply_dynamic_theme(self._current_anim_palette(), force=True)
             self._select_page(1)
+            if is_service_active():
+                self._start_animation()
+            else:
+                self.current_frame = self._anim_engine.render(0.0)
+                self.canvas.set_frame(self.current_frame)
         elif kind == "audio":
             self._active_kind = "audio"
             mode = str(cfg.get("mode", "spectrum"))
@@ -1776,6 +1883,8 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
             self._apply_dynamic_theme(self._current_audio_palette(), force=True)
             self._select_page(2)
+            if is_service_active():
+                self._start_audio()
         elif kind == "hw":
             self._active_kind = "hw"
             mode = str(cfg.get("mode", "rotating-storm"))
@@ -1796,6 +1905,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
             self._apply_dynamic_theme([self.hw_color.rgb], force=True)
             self._select_page(4)
+            self._start_hw_preview()
         elif kind == "preset":
             name = str(cfg.get("name", "cyberpunk"))
             if name in STATIC_PRESETS:
