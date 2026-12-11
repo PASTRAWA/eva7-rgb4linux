@@ -1302,14 +1302,14 @@ class Eva7MaterialWindow(QMainWindow):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(12)
+        lay.setSpacing(8)
 
         t1 = QLabel("Canlı Efekt")
         t1.setObjectName("SectionTitle")
         lay.addWidget(t1)
 
         eff_grid = QGridLayout()
-        eff_grid.setSpacing(7)
+        eff_grid.setSpacing(5)
         for idx, (key, meta) in enumerate(ANIMATIONS.items()):
             lbl = meta["label"].split(" (")[0].replace("&", "&&")
             btn = QPushButton(lbl)
@@ -1326,8 +1326,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(92)
-        pal_scroll.setMaximumHeight(112)
+        pal_scroll.setMinimumHeight(78)
+        pal_scroll.setMaximumHeight(94)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
@@ -1347,8 +1347,8 @@ class Eva7MaterialWindow(QMainWindow):
         ctrl = QFrame()
         ctrl.setObjectName("SubCard")
         clay = QHBoxLayout(ctrl)
-        clay.setContentsMargins(12, 8, 12, 8)
-        clay.setSpacing(10)
+        clay.setContentsMargins(10, 7, 10, 7)
+        clay.setSpacing(7)
 
         clbl = QLabel("Özel")
         clbl.setObjectName("MutedLabel")
@@ -1358,18 +1358,19 @@ class Eva7MaterialWindow(QMainWindow):
         self.anim_c2 = ColorSwatchButton((0, 255, 220), "2")
         self.anim_c3 = ColorSwatchButton((255, 210, 0), "3")
         for cb in (self.anim_c1, self.anim_c2, self.anim_c3):
+            cb.setFixedWidth(56)
             cb.color_changed.connect(lambda _c: self._on_anim_pal_picked("__custom__"))
             clay.addWidget(cb)
 
-        clay.addSpacing(8)
+        clay.addSpacing(4)
         slbl = QLabel("Hız")
         slbl.setObjectName("MutedLabel")
         clay.addWidget(slbl)
 
         self.anim_speed = QSlider(Qt.Orientation.Horizontal)
-        self.anim_speed.setRange(2, 30)  # 0.2 .. 3.0
+        self.anim_speed.setRange(2, 50)  # 0.2x .. 5.0x
         self.anim_speed.setValue(10)
-        self.anim_speed.setFixedWidth(130)
+        self.anim_speed.setFixedWidth(105)
         self.anim_speed.valueChanged.connect(self._sync_anim_params)
         clay.addWidget(self.anim_speed)
 
@@ -1377,6 +1378,14 @@ class Eva7MaterialWindow(QMainWindow):
         self.anim_speed_lbl.setObjectName("MutedLabel")
         self.anim_speed_lbl.setFixedWidth(34)
         clay.addWidget(self.anim_speed_lbl)
+
+        self._anim_speed_presets: Dict[int, QPushButton] = {}
+        for val, text in ((5, "0.5x"), (10, "1x"), (20, "2x"), (35, "3.5x")):
+            sb = QPushButton(text)
+            sb.setProperty("variant", "chip")
+            sb.clicked.connect(lambda _c=False, v=val: self.anim_speed.setValue(v))
+            self._anim_speed_presets[val] = sb
+            clay.addWidget(sb)
 
         clay.addStretch(1)
 
@@ -2034,8 +2043,11 @@ class Eva7MaterialWindow(QMainWindow):
             self._start_animation()
 
     def _sync_anim_params(self, *_args) -> None:
-        spd = self.anim_speed.value() / 10.0
+        raw_val = self.anim_speed.value()
+        spd = raw_val / 10.0
         self.anim_speed_lbl.setText(f"{spd:.1f}x")
+        if hasattr(self, "_anim_speed_presets"):
+            self._refresh_chip_group(self._anim_speed_presets, raw_val)
         pal = self._current_anim_palette()
         with self._anim_lock:
             self._anim_engine.effect = self._selected_anim
@@ -2654,6 +2666,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._refresh_chip_group(self._preset_cards, self._selected_preset)
         self._refresh_chip_group(self._anim_mode_chips, self._selected_anim)
         self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
+        self._refresh_chip_group(self._anim_speed_presets, self.anim_speed.value())
         self._refresh_chip_group(self._reactive_mode_chips, self._selected_reactive_mode)
         self._refresh_chip_group(self._reactive_pal_chips, self._selected_reactive_pal)
         self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)

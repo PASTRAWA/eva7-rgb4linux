@@ -320,12 +320,18 @@ class AnimationEngine:
         self._bolt_t0: float = -10.0
         self._bolt_leds: set = set()
         self._bolt_col: RGB = (220, 240, 255)
-        self._last_t: float = 0.0
+        self._last_t: Optional[float] = None
+        self._phase: float = 0.0
 
     def render(self, t: float) -> Dict[int, RGB]:
-        dt = max(0.0, min(0.2, t - self._last_t))
+        if self._last_t is None or t < self._last_t:
+            dt = 0.033
+            self._phase = t * self.speed
+        else:
+            dt = max(0.0, min(0.25, t - self._last_t))
+            self._phase += dt * self.speed
         self._last_t = t
-        ts = t * self.speed
+        ts = self._phase
         pal = self.palette
         eff = self.effect
         frame: Dict[int, RGB] = {}
@@ -456,9 +462,9 @@ class AnimationEngine:
 
         elif eff == "lightning":
             # Moody dark storm deck punctuated by jagged branching lightning strikes
-            if t >= self._bolt_next_t:
-                self._bolt_t0 = t
-                self._bolt_next_t = t + self._rng.uniform(0.45, 1.55) / max(0.3, self.speed)
+            if ts >= self._bolt_next_t:
+                self._bolt_t0 = ts
+                self._bolt_next_t = ts + self._rng.uniform(0.45, 1.55)
                 self._bolt_col = sample_palette(pal, self._rng.random(), cyclic=True)
                 # Build a jagged top-to-bottom column path across the 6 rows
                 col_c = self._rng.randint(1, 15)
@@ -470,9 +476,9 @@ class AnimationEngine:
                     col_c = max(0, min(16, col_c + self._rng.choice([-1, 0, 1])))
                 self._bolt_leds = bolt
 
-            bolt_age = max(0.0, t - self._bolt_t0)
+            bolt_age = max(0.0, ts - self._bolt_t0)
             # Double-flicker electric flash envelope
-            flash = math.exp(-bolt_age * 11.0 * self.speed) * (0.65 + 0.35 * abs(math.sin(bolt_age * 42.0)))
+            flash = math.exp(-bolt_age * 11.0) * (0.65 + 0.35 * abs(math.sin(bolt_age * 42.0)))
             ambient_flash = flash * 0.28
             for k in KEYS:
                 x, y = KEY_NORM_POS[k.led]
