@@ -63,7 +63,7 @@ from .effects import (
     rgb_to_hex,
 )
 from .keymap import KEYS, ZONES
-from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue
+from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
 from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
 from .reactive import (
     REACTIVE_MODES,
@@ -1034,6 +1034,13 @@ class Eva7MaterialWindow(QMainWindow):
         self._hw_preview_timer.timeout.connect(self._tick_hw_preview)
 
         self._m3: M3Palette = build_m3_dark_palette(0.60)
+        self._m3_from: M3Palette = self._m3
+        self._m3_target: M3Palette = self._m3
+        self._m3_anim_t0: float = 0.0
+        self._m3_anim_dur: float = 0.38
+        self._m3_timer = QTimer(self)
+        self._m3_timer.setInterval(30)
+        self._m3_timer.timeout.connect(self._tick_theme_transition)
         self._nav_buttons: List[NavRailButton] = []
         self._preset_cards: Dict[str, SwatchCard] = {}
         self._anim_mode_chips: Dict[str, QPushButton] = {}
@@ -1068,22 +1075,48 @@ class Eva7MaterialWindow(QMainWindow):
         except OSError:
             pass
 
-    def _apply_dynamic_theme(self, seed_colors: Sequence[RGB], force: bool = False) -> None:
-        new_hue = extract_seed_hue(seed_colors, fallback_hue=self._m3.seed_hue)
-        if not force and abs(new_hue - self._m3.seed_hue) < 0.015:
-            return
-        self._m3 = build_m3_dark_palette(new_hue)
-        self.setStyleSheet(build_qss(self._m3))
+    def _commit_m3_palette(self, pal: M3Palette) -> None:
+        self._m3 = pal
+        self.setStyleSheet(build_qss(pal))
         for btn in self._nav_buttons:
-            btn.set_m3_palette(self._m3)
+            btn.set_m3_palette(pal)
         for card in self._preset_cards.values():
-            card.set_m3_palette(self._m3)
+            card.set_m3_palette(pal)
         for chip in (
             list(self._anim_pal_chips.values())
             + list(self._reactive_pal_chips.values())
             + list(self._audio_pal_chips.values())
         ):
-            chip.set_m3_palette(self._m3)
+            chip.set_m3_palette(pal)
+
+    def _tick_theme_transition(self) -> None:
+        elapsed = time.monotonic() - self._m3_anim_t0
+        p = min(1.0, elapsed / self._m3_anim_dur)
+        # Smooth cubic ease-out curve (fast initial response, silky settle)
+        eased = 1.0 - (1.0 - p) ** 3
+        self._commit_m3_palette(lerp_m3_palette(self._m3_from, self._m3_target, eased))
+        if p >= 1.0:
+            self._m3_timer.stop()
+
+    def _apply_dynamic_theme(self, seed_colors: Sequence[RGB], force: bool = False) -> None:
+        ref_hue = self._m3_target.seed_hue
+        new_hue = extract_seed_hue(seed_colors, fallback_hue=ref_hue)
+        dh = abs(((new_hue - ref_hue + 0.5) % 1.0) - 0.5)
+        if not force and dh < 0.012:
+            return
+        target = build_m3_dark_palette(new_hue)
+        if force or not self.isVisible():
+            self._m3_timer.stop()
+            self._m3_from = target
+            self._m3_target = target
+            self._commit_m3_palette(target)
+            return
+        # Retarget smoothly from current mid-fade palette so rapid clicks never snap
+        self._m3_from = self._m3
+        self._m3_target = target
+        self._m3_anim_t0 = time.monotonic()
+        if not self._m3_timer.isActive():
+            self._m3_timer.start()
 
     def _build_ui(self) -> None:
         root = QWidget()

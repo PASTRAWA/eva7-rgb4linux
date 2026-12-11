@@ -96,6 +96,53 @@ def build_m3_dark_palette(seed_hue: float = 0.60) -> M3Palette:
     )
 
 
+def _lerp_hex(c1: str, c2: str, t: float) -> str:
+    r1, g1, b1 = int(c1[1:3], 16), int(c1[3:5], 16), int(c1[5:7], 16)
+    r2, g2, b2 = int(c2[1:3], 16), int(c2[3:5], 16), int(c2[5:7], 16)
+    r = int(round(r1 + (r2 - r1) * t))
+    g = int(round(g1 + (g2 - g1) * t))
+    b = int(round(b1 + (b2 - b1) * t))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def lerp_m3_palette(a: M3Palette, b: M3Palette, t: float) -> M3Palette:
+    """Smoothly interpolate every color token between two M3Palette instances in RGB space."""
+    t = max(0.0, min(1.0, float(t)))
+    if t <= 0.0:
+        return a
+    if t >= 1.0:
+        return b
+    # Shortest-arc hue interpolation for seed_hue metadata
+    dh = ((b.seed_hue - a.seed_hue + 0.5) % 1.0) - 0.5
+    pr = int(round(a.primary_rgb[0] + (b.primary_rgb[0] - a.primary_rgb[0]) * t))
+    pg = int(round(a.primary_rgb[1] + (b.primary_rgb[1] - a.primary_rgb[1]) * t))
+    pb = int(round(a.primary_rgb[2] + (b.primary_rgb[2] - a.primary_rgb[2]) * t))
+    return M3Palette(
+        seed_hue=(a.seed_hue + dh * t) % 1.0,
+        surface_dim=_lerp_hex(a.surface_dim, b.surface_dim, t),
+        surface=_lerp_hex(a.surface, b.surface, t),
+        surface_container_low=_lerp_hex(a.surface_container_low, b.surface_container_low, t),
+        surface_container=_lerp_hex(a.surface_container, b.surface_container, t),
+        surface_container_high=_lerp_hex(a.surface_container_high, b.surface_container_high, t),
+        surface_container_highest=_lerp_hex(a.surface_container_highest, b.surface_container_highest, t),
+        on_surface=_lerp_hex(a.on_surface, b.on_surface, t),
+        on_surface_variant=_lerp_hex(a.on_surface_variant, b.on_surface_variant, t),
+        outline=_lerp_hex(a.outline, b.outline, t),
+        outline_variant=_lerp_hex(a.outline_variant, b.outline_variant, t),
+        primary=_lerp_hex(a.primary, b.primary, t),
+        primary_rgb=(pr, pg, pb),
+        on_primary=_lerp_hex(a.on_primary, b.on_primary, t),
+        primary_container=_lerp_hex(a.primary_container, b.primary_container, t),
+        on_primary_container=_lerp_hex(a.on_primary_container, b.on_primary_container, t),
+        secondary_container=_lerp_hex(a.secondary_container, b.secondary_container, t),
+        on_secondary_container=_lerp_hex(a.on_secondary_container, b.on_secondary_container, t),
+        success=_lerp_hex(a.success, b.success, t),
+        warning=_lerp_hex(a.warning, b.warning, t),
+        error_container=_lerp_hex(a.error_container, b.error_container, t),
+        on_error_container=_lerp_hex(a.on_error_container, b.on_error_container, t),
+    )
+
+
 def build_qss(p: M3Palette) -> str:
     """Build clean Material Design 3 Qt stylesheet from an M3Palette."""
     return f"""

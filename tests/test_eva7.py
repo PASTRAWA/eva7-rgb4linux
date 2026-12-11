@@ -29,7 +29,7 @@ from eva7_rgb.effects import (
     rgb_to_hex,
 )
 from eva7_rgb.keymap import HID_USAGE_TO_LED, KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
-from eva7_rgb.m3_theme import build_m3_dark_palette, build_qss, extract_seed_hue
+from eva7_rgb.m3_theme import build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
 from eva7_rgb.protocol import HW_MODES, _make_report
 from eva7_rgb.reactive import (
     REACTIVE_MODES,
@@ -248,6 +248,13 @@ class TestM3Theme(unittest.TestCase):
         qss = build_qss(pal)
         self.assertIn(pal.primary, qss)
         self.assertIn("QFrame#NavRail", qss)
+
+        pal2 = build_m3_dark_palette(0.05)
+        mid = lerp_m3_palette(pal, pal2, 0.5)
+        self.assertNotEqual(mid.primary, pal.primary)
+        self.assertNotEqual(mid.primary, pal2.primary)
+        self.assertEqual(lerp_m3_palette(pal, pal2, 0.0), pal)
+        self.assertEqual(lerp_m3_palette(pal, pal2, 1.0), pal2)
 
 
 if __name__ == "__main__":
