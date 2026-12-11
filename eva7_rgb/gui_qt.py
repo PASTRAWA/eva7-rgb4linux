@@ -544,8 +544,8 @@ class SculptedKeyboardWidget(QWidget):
         self._dragging = False
         self._hovered_led: Optional[int] = None
         self._legend_family = _pick_keycap_font_family()
-        self.setMinimumHeight(262)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setMinimumHeight(250)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
 
     def set_frame(self, colors: Dict[int, RGB]) -> None:
@@ -1174,9 +1174,9 @@ class Eva7MaterialWindow(QMainWindow):
         self.canvas.set_frame(self.current_frame)
         self.canvas.key_painted.connect(self._on_canvas_paint)
         self.canvas.key_triggered.connect(self._on_canvas_reactive_trigger)
-        stage_lay.addWidget(self.canvas)
+        stage_lay.addWidget(self.canvas, stretch=1)
 
-        main_lay.addWidget(stage)
+        main_lay.addWidget(stage, stretch=4)
 
         # Middle stacked control panel card
         panel = QFrame()
@@ -1195,7 +1195,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.stack.addWidget(self._build_hw_page())         # 6
         panel_lay.addWidget(self.stack)
 
-        main_lay.addWidget(panel, stretch=1)
+        main_lay.addWidget(panel, stretch=6)
 
         # Bottom Material 3 action bar
         bottom = QHBoxLayout()
@@ -1327,12 +1327,12 @@ class Eva7MaterialWindow(QMainWindow):
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
         pal_scroll.setMinimumHeight(78)
-        pal_scroll.setMaximumHeight(94)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
         pal_grid.setContentsMargins(0, 0, 4, 0)
         pal_grid.setSpacing(6)
+        pal_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
         for idx, (key, lbl, cols) in enumerate(all_pals):
@@ -1341,7 +1341,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._anim_pal_chips[key] = chip
             pal_grid.addWidget(chip, idx // 5, idx % 5)
         pal_scroll.setWidget(pal_host)
-        lay.addWidget(pal_scroll)
+        lay.addWidget(pal_scroll, stretch=1)
 
         # Bottom controls row: Custom colors + Speed + Stop
         ctrl = QFrame()
@@ -1395,7 +1395,6 @@ class Eva7MaterialWindow(QMainWindow):
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
-        lay.addStretch(1)
         return page
 
     def _build_reactive_page(self) -> QWidget:
@@ -1426,13 +1425,13 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(92)
-        pal_scroll.setMaximumHeight(112)
+        pal_scroll.setMinimumHeight(86)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
         pal_grid.setContentsMargins(0, 0, 4, 0)
         pal_grid.setSpacing(6)
+        pal_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
         for idx, (key, lbl, cols) in enumerate(all_pals):
@@ -1441,7 +1440,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._reactive_pal_chips[key] = chip
             pal_grid.addWidget(chip, idx // 5, idx % 5)
         pal_scroll.setWidget(pal_host)
-        lay.addWidget(pal_scroll)
+        lay.addWidget(pal_scroll, stretch=1)
 
         ctrl = QFrame()
         ctrl.setObjectName("SubCard")
@@ -1503,7 +1502,6 @@ class Eva7MaterialWindow(QMainWindow):
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
-        lay.addStretch(1)
         return page
 
     def _build_audio_page(self) -> QWidget:
@@ -1545,13 +1543,13 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(92)
-        pal_scroll.setMaximumHeight(112)
+        pal_scroll.setMinimumHeight(86)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
         pal_grid.setContentsMargins(0, 0, 4, 0)
         pal_grid.setSpacing(6)
+        pal_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
         for idx, (key, lbl, cols) in enumerate(all_pals):
@@ -1560,7 +1558,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._audio_pal_chips[key] = chip
             pal_grid.addWidget(chip, idx // 5, idx % 5)
         pal_scroll.setWidget(pal_host)
-        lay.addWidget(pal_scroll)
+        lay.addWidget(pal_scroll, stretch=1)
 
         ctrl = QFrame()
         ctrl.setObjectName("SubCard")
@@ -1604,7 +1602,6 @@ class Eva7MaterialWindow(QMainWindow):
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
-        lay.addStretch(1)
         return page
 
     def _build_ambilight_page(self) -> QWidget:
@@ -1692,8 +1689,8 @@ class Eva7MaterialWindow(QMainWindow):
         stop_btn.clicked.connect(self._on_stop_live_clicked)
         clay.addWidget(stop_btn)
 
-        lay.addWidget(ctrl)
         lay.addStretch(1)
+        lay.addWidget(ctrl)
         return page
 
     def _build_painter_page(self) -> QWidget:
@@ -1847,8 +1844,8 @@ class Eva7MaterialWindow(QMainWindow):
         reset_btn.clicked.connect(self._on_hw_reset)
         clay.addWidget(reset_btn)
 
-        lay.addWidget(ctrl)
         lay.addStretch(1)
+        lay.addWidget(ctrl)
         return page
 
     # --- Helpers to refresh chip selected states ---
