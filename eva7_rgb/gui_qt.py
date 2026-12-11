@@ -2326,14 +2326,6 @@ class Eva7MaterialWindow(QMainWindow):
         self._ambi_capture = cap
 
         def worker() -> None:
-            if self.connected:
-                try:
-                    with self._hw_lock:
-                        self.kb.enter_streaming_mode()
-                except Eva7Error as exc:
-                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
-                    cap.stop()
-                    return
             announced = False
             try:
                 while not self._anim_stop.is_set():
@@ -2345,6 +2337,13 @@ class Eva7MaterialWindow(QMainWindow):
                     if has_frame:
                         if not announced:
                             announced = True
+                            if self.connected:
+                                try:
+                                    with self._hw_lock:
+                                        self.kb.enter_streaming_mode()
+                                except Eva7Error as exc:
+                                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
+                                    break
                             self._signals.status_text.emit(
                                 f"Ekran Ambilight aktif ({cap.backend_name}): {AMBILIGHT_MODES[self._selected_ambi_mode]['label']}"
                             )

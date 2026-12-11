@@ -128,6 +128,7 @@ class Eva7Keyboard:
         self._fd_mi02: Optional[int] = None
         self._fd_mi03: Optional[int] = None
         self._streaming_active: bool = False
+        self._last_stream_ts: float = 0.0
 
     def open(self) -> None:
         if not self.nodes.mi02:
@@ -165,6 +166,7 @@ class Eva7Keyboard:
                     pass
                 setattr(self, attr, None)
         self._streaming_active = False
+        self._last_stream_ts = 0.0
 
     def __enter__(self) -> "Eva7Keyboard":
         self.open()
@@ -209,6 +211,7 @@ class Eva7Keyboard:
         """Select built-in lighting mode (0x88) and apply parameters (0x89)."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._last_stream_ts = 0.0
 
         # 0x88: Set lighting mode
         self._write(fd, bytes([0x88, 0x00, _clamp(mode_id, 1, 25)]))
@@ -252,6 +255,7 @@ class Eva7Keyboard:
         """Upload per-key RGB map to onboard memory (0x8B) and optionally activate Mode 11."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._last_stream_ts = 0.0
 
         # Build 600-byte (150 * 4) buffer; 8 packets cover 440 bytes (LEDs 0..109)
         buf = bytearray(600)
@@ -282,11 +286,13 @@ class Eva7Keyboard:
         fd = self._ensure_mi02()
         self._write(fd, bytes([0xF0, 0xF4, 0x01]))
         self._streaming_active = True
+        self._last_stream_ts = time.monotonic()
         time.sleep(0.005)
 
     def stream_frame(self, led_colors: Dict[int, RGB], brightness: int = 255) -> None:
         """Push a full 88-key RGB frame over MI_03 (0xF1) for real-time animations."""
-        if not self._streaming_active:
+        now = time.monotonic()
+        if not self._streaming_active or (now - self._last_stream_ts) > 1.2:
             self.enter_streaming_mode()
         fd3 = self._ensure_mi03()
 
@@ -307,9 +313,11 @@ class Eva7Keyboard:
             payload = header + bytes(buf[offset : offset + 60])
             time.sleep(0.001)
             self._write(fd3, payload)
+        self._last_stream_ts = time.monotonic()
 
     def factory_reset(self) -> None:
         """Reset keyboard lighting/config to factory defaults (FF FE AA FF)."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._last_stream_ts = 0.0
         self._write(fd, bytes([0xFF, 0xFE, 0xAA, 0xFF]))

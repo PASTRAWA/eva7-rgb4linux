@@ -357,13 +357,16 @@ def cmd_ambilight(args: argparse.Namespace) -> int:
     )
     with ScreenAmbilightCapture(fps=args.fps, force_prompt=args.reset_screen) as cap:
         with Eva7Keyboard() as kb:
-            kb.enter_streaming_mode()
+            entered = False
             while running:
                 if cap.error:
                     raise ScreenCaptureError(cap.error)
                 tick = time.monotonic()
                 grid, has_frame = cap.get_grid()
                 if has_frame:
+                    if not entered:
+                        kb.enter_streaming_mode()
+                        entered = True
                     frame = engine.render(grid, has_frame=True)
                     kb.stream_frame(frame, brightness=args.brightness)
                 elapsed = time.monotonic() - tick

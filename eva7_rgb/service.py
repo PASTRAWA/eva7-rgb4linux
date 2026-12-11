@@ -347,14 +347,17 @@ def run_daemon() -> int:
                 interval = 1.0 / fps
 
                 engine = AmbilightEngine(mode=mode, saturation=saturation, smoothing=smoothing)
-                kb.enter_streaming_mode()
                 with ScreenAmbilightCapture(fps=fps) as cap:
+                    entered = False
                     while running and not reload_flag:
                         if cap.error:
                             raise ScreenCaptureError(cap.error)
                         tick = time.monotonic()
                         grid, has_frame = cap.get_grid()
                         if has_frame:
+                            if not entered:
+                                kb.enter_streaming_mode()
+                                entered = True
                             frame = engine.render(grid, has_frame=True)
                             kb.stream_frame(frame, brightness=brightness)
                         elapsed = time.monotonic() - tick
