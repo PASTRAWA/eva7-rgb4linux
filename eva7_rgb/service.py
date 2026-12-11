@@ -24,6 +24,12 @@ from .effects import (
     rgb_to_hex,
 )
 from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
+from .reactive import (
+    REACTIVE_MODES,
+    HidKeyListener,
+    ReactiveEngine,
+    ReactiveInputError,
+)
 
 CONFIG_DIR = os.path.expanduser("~/.config/eva7-rgb")
 AUTOSTART_CONFIG_PATH = os.path.join(CONFIG_DIR, "autostart.json")
@@ -159,6 +165,15 @@ def _resolve_colors(raw_colors: List[str]) -> List[RGB]:
 
 def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
     kind = cfg.get("kind")
+    if kind == "reactive":
+        pal = cfg.get("palette") or ",".join(
+            c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
+        )
+        bg_pct = int(round(float(cfg.get("bg_level", 0.0)) * 100))
+        return (
+            f"Tuş Tepkili: {cfg.get('mode', 'ripple')} | palet={pal} | "
+            f"hız={cfg.get('speed', 1.0)} | arka_plan=%{bg_pct} | parlaklık={bright}"
+        )
     if kind == "preset":
         name = str(cfg.get("name", "cyberpunk")).lower()
         if name not in STATIC_PRESETS:
@@ -278,6 +293,38 @@ def run_daemon() -> int:
                         if elapsed < interval:
                             time.sleep(interval - elapsed)
 
+            elif kind == "reactive":
+                mode = str(cfg.get("mode", "ripple"))
+                if mode not in REACTIVE_MODES:
+                    mode = "ripple"
+                raw_cols = cfg.get("colors")
+                if raw_cols:
+                    palette = _resolve_colors(raw_cols)
+                else:
+                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                speed = float(cfg.get("speed", 1.0))
+                bg_level = float(cfg.get("bg_level", 0.0))
+                fps = max(1, min(60, int(cfg.get("fps", 30))))
+                interval = 1.0 / fps
+
+                engine = ReactiveEngine(mode=mode, palette=palette, speed=speed, bg_level=bg_level)
+                listener = HidKeyListener(on_key_down=engine.trigger)
+                kb.enter_streaming_mode()
+                listener.start()
+                try:
+                    while running and not reload_flag:
+                        if listener.error:
+                            raise ReactiveInputError(listener.error)
+                        tick = time.monotonic()
+                        frame = engine.render(tick, held_leds=listener.held_leds)
+                        kb.stream_frame(frame, brightness=brightness)
+                        elapsed = time.monotonic() - tick
+                        if elapsed < interval:
+                            time.sleep(interval - elapsed)
+                finally:
+                    listener.stop()
+
             elif kind == "hw":
                 mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
                 if mode_raw in HW_MODES:
@@ -313,7 +360,7 @@ def run_daemon() -> int:
                         break
                     time.sleep(2.0)
 
-        except (Eva7Error, AudioCaptureError, OSError) as exc:
+        except (Eva7Error, AudioCaptureError, ReactiveInputError, OSError) as exc:
             # Keyboard unplugged or busy; wait and retry seamlessly
             print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
             time.sleep(2.0)
@@ -340,6 +387,15 @@ def format_autostart_summary(cfg: Optional[Dict[str, Any]]) -> str:
         return (
             f"Ses/Müzik ({cfg.get('source', 'system')}): {cfg.get('mode', 'spectrum')} | "
             f"palet={pal} | hassasiyet={cfg.get('sensitivity', 1.0)} | parlaklık={bright}"
+        )
+    if kind == "reactive":
+        pal = cfg.get("palette") or ",".join(
+            c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
+        )
+        bg_pct = int(round(float(cfg.get("bg_level", 0.0)) * 100))
+        return (
+            f"Tuş Tepkili: {cfg.get('mode', 'ripple')} | palet={pal} | "
+            f"hız={cfg.get('speed', 1.0)} | arka_plan=%{bg_pct} | parlaklık={bright}"
         )
     if kind == "preset":
         return f"Renk Kombinasyonu: {cfg.get('name')} | parlaklık={bright}"

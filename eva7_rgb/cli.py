@@ -30,6 +30,12 @@ from .protocol import (
     RGB,
     discover_nodes,
 )
+from .reactive import (
+    REACTIVE_MODES,
+    HidKeyListener,
+    ReactiveEngine,
+    ReactiveInputError,
+)
 from .service import (
     AUTOSTART_CONFIG_PATH,
     SERVICE_NAME,
@@ -63,6 +69,11 @@ def cmd_status(_args: argparse.Namespace) -> int:
         print(f"  Canlı RGB Akışı (MI_03): {nodes.mi03} [{_check_rw(nodes.mi03)}]")
     else:
         print("  Canlı RGB Akışı (MI_03): BULUNAMADI")
+    if nodes.kbd_boot or nodes.kbd_nkro:
+        in_nodes = ", ".join(p for p in (nodes.kbd_boot, nodes.kbd_nkro) if p)
+        first_node = nodes.kbd_boot or nodes.kbd_nkro
+        r_ok = "READ OK" if os.access(first_node, os.R_OK) else "İZİN YOK"
+        print(f"  Tuş Girişi (Tepkili)   : {in_nodes} [{r_ok}]")
     if nodes.dongle:
         print(f"  2.4GHz Alıcı (1a2c:7fff): {nodes.dongle} [{_check_rw(nodes.dongle)}]")
     return 0
@@ -75,6 +86,10 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
     print("\nCanlı Animasyonlar (eva7-rgb animate <efekt> --palette <palet>):")
     for name, meta in ANIMATIONS.items():
+        print(f"  {name:16s} - {meta['label']}")
+
+    print("\nTuşa Bastıkça Çalışan Tepkili Modlar (eva7-rgb reactive <mod> --palette <palet>):")
+    for name, meta in REACTIVE_MODES.items():
         print(f"  {name:16s} - {meta['label']}")
 
     print("\nSes & Müzik Modları (eva7-rgb audio <mod> [--source system|mic]):")
@@ -250,6 +265,57 @@ def cmd_audio(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reactive(args: argparse.Namespace) -> int:
+    if args.mode not in REACTIVE_MODES:
+        print(f"Bilinmeyen tepkili mod: {args.mode}. 'eva7-rgb list' ile kontrol edin.", file=sys.stderr)
+        return 2
+
+    if args.colors:
+        palette: List[RGB] = [parse_hex_color(c) for c in args.colors.split(",") if c.strip()]
+    else:
+        pal_name = args.palette.lower()
+        if pal_name not in PALETTES:
+            print(f"Bilinmeyen palet: {pal_name}. Paletler: {', '.join(PALETTES)}", file=sys.stderr)
+            return 2
+        palette = list(PALETTES[pal_name])
+
+    bg_level = max(0.0, min(0.45, args.bg / 100.0))
+    engine = ReactiveEngine(mode=args.mode, palette=palette, speed=args.speed, bg_level=bg_level)
+    listener = HidKeyListener(on_key_down=engine.trigger)
+    interval = 1.0 / max(1, min(60, args.fps))
+    running = True
+    stop_service_if_running()
+
+    def _stop(_sig, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    print(
+        f"Tuş tepkili mod çalışıyor: {args.mode} | hız={args.speed} | arka_plan=%{args.bg} | "
+        f"parlaklık={args.brightness} | {args.fps} FPS (Durdurmak için Ctrl+C)"
+    )
+    listener.start()
+    try:
+        with Eva7Keyboard() as kb:
+            kb.enter_streaming_mode()
+            while running:
+                if listener.error:
+                    raise ReactiveInputError(listener.error)
+                tick = time.monotonic()
+                frame = engine.render(tick, held_leds=listener.held_leds)
+                kb.stream_frame(frame, brightness=args.brightness)
+                elapsed = time.monotonic() - tick
+                if elapsed < interval:
+                    time.sleep(interval - elapsed)
+    finally:
+        listener.stop()
+    print("\nTuş tepkili mod durduruldu.")
+    return 0
+
+
 def cmd_reset(_args: argparse.Namespace) -> int:
     stop_service_if_running()
     with Eva7Keyboard() as kb:
@@ -313,6 +379,25 @@ def cmd_autostart(args: argparse.Namespace) -> int:
             }
             if args.device:
                 cfg["device"] = args.device
+            if args.colors:
+                cfg["colors"] = [c.strip() for c in args.colors.split(",") if c.strip()]
+            else:
+                if args.palette.lower() not in PALETTES:
+                    print(f"Bilinmeyen palet: {args.palette}", file=sys.stderr)
+                    return 2
+                cfg["palette"] = args.palette.lower()
+        elif args.reactive:
+            if args.reactive not in REACTIVE_MODES:
+                print(f"Bilinmeyen tepkili mod: {args.reactive}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "reactive",
+                "mode": args.reactive,
+                "speed": args.speed,
+                "bg_level": round(max(0.0, min(0.45, args.bg / 100.0)), 3),
+                "brightness": args.brightness,
+                "fps": args.fps,
+            }
             if args.colors:
                 cfg["colors"] = [c.strip() for c in args.colors.split(",") if c.strip()]
             else:
@@ -411,6 +496,8 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("disable", help="Otomatik başlatmayı kapat ve servisi durdur").set_defaults(func=cmd_autostart)
     aen = asub.add_parser("enable", help="Seçili efekti/modu açılışta otomatik başlayacak şekilde etkinleştir")
     aen.add_argument("--animate", choices=list(ANIMATIONS.keys()), help="Otomatik başlatılacak canlı animasyon")
+    aen.add_argument("--reactive", choices=list(REACTIVE_MODES.keys()), help="Otomatik başlatılacak tuş tepkili animasyon")
+    aen.add_argument("--bg", type=int, default=0, help="Tepkili mod arka plan ışığı 0-40%% (varsayılan: 0)")
     aen.add_argument("--audio", choices=list(AUDIO_MODES.keys()), help="Otomatik başlatılacak ses/müzik modu")
     aen.add_argument("--source", choices=list(AUDIO_SOURCES.keys()), default="system", help="Ses kaynağı: system veya mic")
     aen.add_argument("--device", help="Özel PipeWire/PulseAudio cihaz adı")
@@ -472,6 +559,16 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--fps", type=int, default=30, help="Saniyedeki kare sayısı (varsayılan: 30)")
     sm.set_defaults(func=cmd_audio)
 
+    sr = sub.add_parser("reactive", help="Tuşa bastıkça aktif olan canlı RGB animasyonu")
+    sr.add_argument("mode", nargs="?", default="ripple", choices=list(REACTIVE_MODES.keys()), help="Tepkili efekt modu (varsayılan: ripple)")
+    sr.add_argument("--palette", default="cyberpunk", help="Hazır palet adı (varsayılan: cyberpunk)")
+    sr.add_argument("--colors", help="Özel virgüllü renkler (örn: '#ff0055,#00ffcc')")
+    sr.add_argument("--speed", type=float, default=1.0, help="Dalga/sönme hızı 0.3-2.5 (varsayılan: 1.0)")
+    sr.add_argument("--bg", type=int, default=0, help="Tuşa basılmadığında arka plan ışığı 0-40%% (varsayılan: 0)")
+    sr.add_argument("--brightness", type=int, default=255, help="Parlaklık 0-255 (varsayılan: 255)")
+    sr.add_argument("--fps", type=int, default=30, help="Saniyedeki kare sayısı (varsayılan: 30)")
+    sr.set_defaults(func=cmd_reactive)
+
     sh = sub.add_parser("hw", help="Klavyenin dahili donanım modunu seç (0x88/0x89)")
     sh.add_argument("mode", help="Mod adı veya ID (örn: always-on, rotating-storm, spectrum, 1..11)")
     sh.add_argument("--color", default="#00d4ff", help="Renk (#RRGGBB)")
@@ -492,6 +589,6 @@ def main(argv: List[str] = None) -> int:
         return 0
     try:
         return args.func(args)
-    except (Eva7Error, AudioCaptureError, ValueError, RuntimeError) as exc:
+    except (Eva7Error, AudioCaptureError, ReactiveInputError, ValueError, RuntimeError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 1

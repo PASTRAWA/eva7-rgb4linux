@@ -57,6 +57,8 @@ class Eva7NotFoundError(Eva7Error):
 class DeviceNodes:
     mi02: Optional[str] = None
     mi03: Optional[str] = None
+    kbd_boot: Optional[str] = None
+    kbd_nkro: Optional[str] = None
     dongle: Optional[str] = None
 
 
@@ -83,15 +85,20 @@ def discover_nodes() -> DeviceNodes:
             elif line.startswith("HID_PHYS="):
                 hid_phys = line.split("=", 1)[1].lower()
 
-        if VID_HEX in hid_id and PID_WIRED_HEX in hid_id and rd.startswith(b"\x06\x00\xff"):
-            if hid_phys.endswith("/input2"):
-                nodes.mi02 = dev_path
-            elif hid_phys.endswith("/input3"):
-                nodes.mi03 = dev_path
-            elif nodes.mi02 is None:
-                nodes.mi02 = dev_path
-            elif nodes.mi03 is None:
-                nodes.mi03 = dev_path
+        if VID_HEX in hid_id and PID_WIRED_HEX in hid_id:
+            if rd.startswith(b"\x06\x00\xff"):
+                if hid_phys.endswith("/input2"):
+                    nodes.mi02 = dev_path
+                elif hid_phys.endswith("/input3"):
+                    nodes.mi03 = dev_path
+                elif nodes.mi02 is None:
+                    nodes.mi02 = dev_path
+                elif nodes.mi03 is None:
+                    nodes.mi03 = dev_path
+            elif hid_phys.endswith("/input0"):
+                nodes.kbd_boot = dev_path
+            elif hid_phys.endswith("/input1"):
+                nodes.kbd_nkro = dev_path
         elif VID_HEX in hid_id and PID_WIRELESS_HEX in hid_id and rd.startswith(b"\x06\x01\xff"):
             nodes.dongle = dev_path
 

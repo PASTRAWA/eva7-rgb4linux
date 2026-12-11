@@ -59,6 +59,12 @@ from .effects import (
 from .keymap import KEYS, ZONES
 from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue
 from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
+from .reactive import (
+    REACTIVE_MODES,
+    HidKeyListener,
+    ReactiveEngine,
+    ReactiveInputError,
+)
 from .service import (
     disable_autostart,
     enable_autostart,
@@ -150,6 +156,13 @@ class NavRailButton(QWidget):
             path.cubicTo(cx - 4, cy - 7, cx, cy + 8, cx + 4, cy - 2)
             path.cubicTo(cx + 6, cy - 6, cx + 8, cy - 2, cx + 8.5, cy)
             p.drawPath(path)
+        elif self.icon_name == "reactive":
+            # Concentric key-press ripple rings + bright center tap dot
+            p.drawEllipse(QPointF(cx, cy), 7.4, 7.4)
+            p.drawEllipse(QPointF(cx, cy), 4.1, 4.1)
+            p.setBrush(color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy), 1.6, 1.6)
         elif self.icon_name == "audio":
             # 4 clean equalizer bars
             bars = [(-6.5, 5), (-2.2, 11), (2.2, 8), (6.5, 13)]
@@ -504,6 +517,7 @@ class SculptedKeyboardWidget(QWidget):
     """Sharp-edged, photo-accurate GamePower EVA 7 (Turkish-Q ISO) mechanical keyboard visualizer."""
 
     key_painted = Signal(int)
+    key_triggered = Signal(int)
 
     CANVAS_W = 616.0
     CANVAS_H = 240.0
@@ -515,6 +529,7 @@ class SculptedKeyboardWidget(QWidget):
         self.key_colors: Dict[int, RGB] = STATIC_PRESETS["cyberpunk"]["fn"]()
         self.brightness: int = 255
         self.paint_enabled = False
+        self.click_trigger_enabled = False
         self._dragging = False
         self._hovered_led: Optional[int] = None
         self._legend_family = _pick_keycap_font_family()
@@ -584,11 +599,14 @@ class SculptedKeyboardWidget(QWidget):
         return None
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.paint_enabled:
-            self._dragging = True
+        if event.button() == Qt.MouseButton.LeftButton:
             led = self._hit_test(event.position().x(), event.position().y())
-            if led is not None:
-                self.key_painted.emit(led)
+            if self.paint_enabled:
+                self._dragging = True
+                if led is not None:
+                    self.key_painted.emit(led)
+            elif self.click_trigger_enabled and led is not None:
+                self.key_triggered.emit(led)
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
@@ -602,6 +620,8 @@ class SculptedKeyboardWidget(QWidget):
             if self.paint_enabled:
                 self.setCursor(Qt.CursorShape.CrossCursor if led is not None else Qt.CursorShape.ArrowCursor)
                 self.update()
+            elif self.click_trigger_enabled:
+                self.setCursor(Qt.CursorShape.PointingHandCursor if led is not None else Qt.CursorShape.ArrowCursor)
         if self._dragging and self.paint_enabled and led is not None:
             self.key_painted.emit(led)
         super().mouseMoveEvent(event)
@@ -970,6 +990,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._selected_preset = "cyberpunk"
         self._selected_anim = "wave"
         self._selected_anim_pal = "cyberpunk"
+        self._selected_reactive_mode = "ripple"
+        self._selected_reactive_pal = "cyberpunk"
         self._selected_audio_mode = "spectrum"
         self._selected_audio_src = "system"
         self._selected_audio_pal = "cyberpunk"
@@ -980,6 +1002,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._anim_thread: Optional[threading.Thread] = None
         self._anim_engine = AnimationEngine("wave", PALETTES["cyberpunk"], speed=1.0)
         self._anim_lock = threading.Lock()
+        self._reactive_engine = ReactiveEngine("ripple", PALETTES["cyberpunk"], speed=1.0, bg_level=0.0)
+        self._reactive_listener: Optional[HidKeyListener] = None
         self._audio_engine = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.0)
         self._audio_lock = threading.Lock()
         self._audio_capture: Optional[PipeWireAudioCapture] = None
@@ -999,6 +1023,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._preset_cards: Dict[str, SwatchCard] = {}
         self._anim_mode_chips: Dict[str, QPushButton] = {}
         self._anim_pal_chips: Dict[str, PaletteChip] = {}
+        self._reactive_mode_chips: Dict[str, QPushButton] = {}
+        self._reactive_pal_chips: Dict[str, PaletteChip] = {}
         self._audio_mode_chips: Dict[str, QPushButton] = {}
         self._audio_src_chips: Dict[str, QPushButton] = {}
         self._audio_pal_chips: Dict[str, PaletteChip] = {}
@@ -1036,7 +1062,11 @@ class Eva7MaterialWindow(QMainWindow):
             btn.set_m3_palette(self._m3)
         for card in self._preset_cards.values():
             card.set_m3_palette(self._m3)
-        for chip in list(self._anim_pal_chips.values()) + list(self._audio_pal_chips.values()):
+        for chip in (
+            list(self._anim_pal_chips.values())
+            + list(self._reactive_pal_chips.values())
+            + list(self._audio_pal_chips.values())
+        ):
             chip.set_m3_palette(self._m3)
 
     def _build_ui(self) -> None:
@@ -1065,6 +1095,7 @@ class Eva7MaterialWindow(QMainWindow):
         nav_specs = [
             ("presets", "Kombinasyon"),
             ("anim", "Animasyon"),
+            ("reactive", "Tepkili"),
             ("audio", "Müzik"),
             ("paint", "Boyama"),
             ("hw", "Donanım"),
@@ -1125,6 +1156,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.canvas = SculptedKeyboardWidget()
         self.canvas.set_frame(self.current_frame)
         self.canvas.key_painted.connect(self._on_canvas_paint)
+        self.canvas.key_triggered.connect(self._on_canvas_reactive_trigger)
         stage_lay.addWidget(self.canvas)
 
         main_lay.addWidget(stage)
@@ -1139,9 +1171,10 @@ class Eva7MaterialWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_presets_page())   # 0
         self.stack.addWidget(self._build_anim_page())      # 1
-        self.stack.addWidget(self._build_audio_page())     # 2
-        self.stack.addWidget(self._build_painter_page())   # 3
-        self.stack.addWidget(self._build_hw_page())        # 4
+        self.stack.addWidget(self._build_reactive_page())  # 2
+        self.stack.addWidget(self._build_audio_page())     # 3
+        self.stack.addWidget(self._build_painter_page())   # 4
+        self.stack.addWidget(self._build_hw_page())        # 5
         panel_lay.addWidget(self.stack)
 
         main_lay.addWidget(panel, stretch=1)
@@ -1326,6 +1359,114 @@ class Eva7MaterialWindow(QMainWindow):
         self.anim_speed_lbl.setObjectName("MutedLabel")
         self.anim_speed_lbl.setFixedWidth(34)
         clay.addWidget(self.anim_speed_lbl)
+
+        clay.addStretch(1)
+
+        stop_btn = QPushButton("Durdur")
+        stop_btn.setProperty("variant", "chip")
+        stop_btn.clicked.connect(self._on_stop_live_clicked)
+        clay.addWidget(stop_btn)
+
+        lay.addWidget(ctrl)
+        lay.addStretch(1)
+        return page
+
+    def _build_reactive_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        t1 = QLabel("Tuş Tepkili Efekt (Bastıkça Aktif)")
+        t1.setObjectName("SectionTitle")
+        lay.addWidget(t1)
+
+        mode_grid = QGridLayout()
+        mode_grid.setSpacing(7)
+        for idx, (key, meta) in enumerate(REACTIVE_MODES.items()):
+            lbl = meta["label"].split(" (")[0].replace("&", "&&")
+            btn = QPushButton(lbl)
+            btn.setProperty("variant", "chip")
+            btn.setToolTip(meta["desc"])
+            btn.clicked.connect(lambda _c=False, k=key: self._on_reactive_mode_picked(k))
+            self._reactive_mode_chips[key] = btn
+            mode_grid.addWidget(btn, idx // 3, idx % 3)
+        lay.addLayout(mode_grid)
+
+        t2 = QLabel("Renk Paleti")
+        t2.setObjectName("SectionTitle")
+        lay.addWidget(t2)
+
+        pal_scroll = QScrollArea()
+        pal_scroll.setWidgetResizable(True)
+        pal_scroll.setMinimumHeight(112)
+        pal_scroll.setMaximumHeight(124)
+        pal_host = QWidget()
+        pal_host.setStyleSheet("background: transparent;")
+        pal_grid = QGridLayout(pal_host)
+        pal_grid.setContentsMargins(0, 0, 4, 0)
+        pal_grid.setSpacing(6)
+
+        all_pals = [("__custom__", "Özel Renkler", [])] + [(k, k.capitalize(), v) for k, v in PALETTES.items()]
+        for idx, (key, lbl, cols) in enumerate(all_pals):
+            chip = PaletteChip(key, lbl, cols)
+            chip.clicked.connect(self._on_reactive_pal_picked)
+            self._reactive_pal_chips[key] = chip
+            pal_grid.addWidget(chip, idx // 5, idx % 5)
+        pal_scroll.setWidget(pal_host)
+        lay.addWidget(pal_scroll)
+
+        ctrl = QFrame()
+        ctrl.setObjectName("SubCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 8, 12, 8)
+        clay.setSpacing(9)
+
+        clbl = QLabel("Özel")
+        clbl.setObjectName("MutedLabel")
+        clay.addWidget(clbl)
+
+        self.reactive_c1 = ColorSwatchButton((255, 0, 120), "1")
+        self.reactive_c2 = ColorSwatchButton((0, 230, 255), "2")
+        self.reactive_c3 = ColorSwatchButton((170, 0, 255), "3")
+        for cb in (self.reactive_c1, self.reactive_c2, self.reactive_c3):
+            cb.color_changed.connect(lambda _c: self._on_reactive_pal_picked("__custom__"))
+            clay.addWidget(cb)
+
+        clay.addSpacing(6)
+        slbl = QLabel("Hız")
+        slbl.setObjectName("MutedLabel")
+        clay.addWidget(slbl)
+
+        self.reactive_speed = QSlider(Qt.Orientation.Horizontal)
+        self.reactive_speed.setRange(3, 25)  # 0.3 .. 2.5
+        self.reactive_speed.setValue(10)
+        self.reactive_speed.setFixedWidth(96)
+        self.reactive_speed.valueChanged.connect(self._sync_reactive_params)
+        clay.addWidget(self.reactive_speed)
+
+        self.reactive_speed_lbl = QLabel("1.0x")
+        self.reactive_speed_lbl.setObjectName("MutedLabel")
+        self.reactive_speed_lbl.setFixedWidth(30)
+        clay.addWidget(self.reactive_speed_lbl)
+
+        clay.addSpacing(4)
+        bglbl = QLabel("Taban")
+        bglbl.setObjectName("MutedLabel")
+        bglbl.setToolTip("Tuşa basılmadığında hafif arka plan ışığı (%0 = tamamen karanlık)")
+        clay.addWidget(bglbl)
+
+        self.reactive_bg = QSlider(Qt.Orientation.Horizontal)
+        self.reactive_bg.setRange(0, 35)  # 0% .. 35%
+        self.reactive_bg.setValue(0)
+        self.reactive_bg.setFixedWidth(86)
+        self.reactive_bg.valueChanged.connect(self._sync_reactive_params)
+        clay.addWidget(self.reactive_bg)
+
+        self.reactive_bg_lbl = QLabel("%0")
+        self.reactive_bg_lbl.setObjectName("MutedLabel")
+        self.reactive_bg_lbl.setFixedWidth(30)
+        clay.addWidget(self.reactive_bg_lbl)
 
         clay.addStretch(1)
 
@@ -1609,9 +1750,12 @@ class Eva7MaterialWindow(QMainWindow):
         self.stack.setCurrentIndex(idx)
         for i, btn in enumerate(self._nav_buttons):
             btn.set_selected(i == idx)
-        self.canvas.paint_enabled = (idx == 3)
-        self.flash_btn.setVisible(idx in (0, 3))
-        if idx == 3:
+        self.canvas.paint_enabled = (idx == 4)
+        self.canvas.click_trigger_enabled = (idx == 2)
+        if idx not in (2, 4):
+            self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+        self.flash_btn.setVisible(idx in (0, 4))
+        if idx == 4:
             self._stop_live_worker()
             self.canvas.set_frame(self.painter_frame)
 
@@ -1621,7 +1765,7 @@ class Eva7MaterialWindow(QMainWindow):
     def _on_worker_frame(self, frame: object) -> None:
         if not isinstance(frame, dict):
             return
-        if self._active_kind not in ("anim", "audio") or self._anim_stop.is_set():
+        if self._active_kind not in ("anim", "reactive", "audio") or self._anim_stop.is_set():
             return
         self.current_frame = frame
         self.canvas.set_frame(frame)
@@ -1660,7 +1804,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.canvas.set_brightness(self.brightness)
         if not self.connected:
             return
-        if self._active_kind in ("anim", "audio"):
+        if self._active_kind in ("anim", "reactive", "audio"):
             if self._anim_thread and self._anim_thread.is_alive():
                 return
             if is_service_active():
@@ -1690,6 +1834,9 @@ class Eva7MaterialWindow(QMainWindow):
         if self._audio_capture is not None:
             self._audio_capture.stop()
             self._audio_capture = None
+        if self._reactive_listener is not None:
+            self._reactive_listener.stop()
+            self._reactive_listener = None
 
     def _on_stop_live_clicked(self) -> None:
         self._stop_live_worker()
@@ -1752,7 +1899,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._set_message(f"Özel gradyan uygulandı ({', '.join(rgb_to_hex(c) for c in cols)} · {int(angle)}°)")
 
     def _on_save_current_flash(self) -> None:
-        target = self.painter_frame if self.stack.currentIndex() == 3 else self.current_frame
+        target = self.painter_frame if self.stack.currentIndex() == 4 else self.current_frame
         self._send_static_frame(target, save=True)
 
     # --- Live Animations (Instant Apply) ---
@@ -1921,6 +2068,111 @@ class Eva7MaterialWindow(QMainWindow):
         self._anim_thread.start()
         self._set_message(
             f"PipeWire aktif: {AUDIO_MODES[self._selected_audio_mode]['label']} ({AUDIO_SOURCES[self._selected_audio_src]['label']})"
+        )
+
+    # --- Reactive Typing Animations (Instant Apply) ---
+
+    def _current_reactive_palette(self) -> List[RGB]:
+        if self._selected_reactive_pal == "__custom__":
+            return [self.reactive_c1.rgb, self.reactive_c2.rgb, self.reactive_c3.rgb]
+        return list(PALETTES.get(self._selected_reactive_pal, PALETTES["cyberpunk"]))
+
+    def _on_reactive_mode_picked(self, key: str) -> None:
+        self._selected_reactive_mode = key
+        self._refresh_chip_group(self._reactive_mode_chips, key)
+        if self._active_kind == "reactive" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_reactive_params()
+            self._reactive_engine.trigger(60)  # Gentle visual feedback burst at 'S' key
+            self._set_message(f"Tuş tepkili mod: {REACTIVE_MODES[key]['label']} — yazmaya başla veya tuşlara tıkla")
+        else:
+            self._start_reactive()
+
+    def _on_reactive_pal_picked(self, key: str) -> None:
+        self._selected_reactive_pal = key
+        self._refresh_chip_group(self._reactive_pal_chips, key)
+        self._apply_dynamic_theme(self._current_reactive_palette())
+        if self._active_kind == "reactive" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_reactive_params()
+            self._reactive_engine.trigger(64)  # Preview burst in new palette at 'H'
+        else:
+            self._start_reactive()
+
+    def _sync_reactive_params(self, *_args) -> None:
+        spd = self.reactive_speed.value() / 10.0
+        bg_pct = self.reactive_bg.value()
+        self.reactive_speed_lbl.setText(f"{spd:.1f}x")
+        self.reactive_bg_lbl.setText(f"%{bg_pct}")
+        pal = self._current_reactive_palette()
+        self._reactive_engine.mode = self._selected_reactive_mode
+        self._reactive_engine.palette = pal
+        self._reactive_engine.speed = spd
+        self._reactive_engine.bg_level = bg_pct / 100.0
+        if self._active_kind == "reactive" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
+
+    def _on_canvas_reactive_trigger(self, led: int) -> None:
+        if self._active_kind != "reactive" or not (self._anim_thread and self._anim_thread.is_alive()):
+            self._start_reactive(initial_led=led)
+        else:
+            self._reactive_engine.trigger(led)
+
+    def _start_reactive(self, initial_led: Optional[int] = 64) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "reactive"
+        self._reactive_engine.reset_state()
+        self._sync_reactive_params()
+        self._apply_dynamic_theme(self._current_reactive_palette())
+        self._anim_stop.clear()
+
+        listener: Optional[HidKeyListener] = HidKeyListener(on_key_down=self._reactive_engine.trigger)
+        listen_note = ""
+        try:
+            listener.start()
+        except ReactiveInputError as exc:
+            listener = None
+            listen_note = f" (sadece ekran tıklama önizlemesi: {exc})"
+        self._reactive_listener = listener
+
+        if initial_led is not None:
+            self._reactive_engine.trigger(initial_led)
+
+        def worker() -> None:
+            if self.connected:
+                try:
+                    with self._hw_lock:
+                        self.kb.enter_streaming_mode()
+                except Eva7Error as exc:
+                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
+                    if listener is not None:
+                        listener.stop()
+                    return
+            try:
+                while not self._anim_stop.is_set():
+                    tick = time.monotonic()
+                    held = listener.held_leds if listener is not None else set()
+                    frame = self._reactive_engine.render(tick, held_leds=held)
+                    self._signals.frame_ready.emit(frame)
+                    if self.connected:
+                        try:
+                            with self._hw_lock:
+                                self.kb.stream_frame(frame, brightness=self.brightness)
+                        except Eva7Error as exc:
+                            self._signals.status_text.emit(f"Akış kesildi: {exc}")
+                            break
+                    dt = time.monotonic() - tick
+                    if dt < 0.030:
+                        self._anim_stop.wait(0.030 - dt)
+            finally:
+                if listener is not None:
+                    listener.stop()
+
+        self._anim_thread = threading.Thread(target=worker, daemon=True)
+        self._anim_thread.start()
+        self._set_message(
+            f"Tuş tepkili aktif: {REACTIVE_MODES[self._selected_reactive_mode]['label']} — klavyede yaz veya tuşa tıkla{listen_note}"
         )
 
     # --- Per-Key Painter ---
@@ -2105,8 +2357,27 @@ class Eva7MaterialWindow(QMainWindow):
 
     def _build_current_autostart_config(self) -> Dict[str, object]:
         page = self.stack.currentIndex()
-        if self._active_kind == "audio" or page == 2:
+        if self._active_kind == "reactive" or page == 2:
             cfg: Dict[str, object] = {
+                "kind": "reactive",
+                "mode": self._selected_reactive_mode,
+                "speed": round(self.reactive_speed.value() / 10.0, 2),
+                "bg_level": round(self.reactive_bg.value() / 100.0, 3),
+                "brightness": self.brightness,
+                "fps": 30,
+            }
+            if self._selected_reactive_pal == "__custom__":
+                cfg["colors"] = [
+                    rgb_to_hex(self.reactive_c1.rgb),
+                    rgb_to_hex(self.reactive_c2.rgb),
+                    rgb_to_hex(self.reactive_c3.rgb),
+                ]
+            else:
+                cfg["palette"] = self._selected_reactive_pal
+            return cfg
+
+        if self._active_kind == "audio" or page == 3:
+            cfg = {
                 "kind": "audio",
                 "mode": self._selected_audio_mode,
                 "source": self._selected_audio_src,
@@ -2134,7 +2405,7 @@ class Eva7MaterialWindow(QMainWindow):
                 cfg["palette"] = self._selected_anim_pal
             return cfg
 
-        if self._active_kind == "hw" or page == 4:
+        if self._active_kind == "hw" or page == 5:
             return {
                 "kind": "hw",
                 "mode": self._selected_hw_mode,
@@ -2145,7 +2416,7 @@ class Eva7MaterialWindow(QMainWindow):
                 "brightness": self.brightness,
             }
 
-        if page == 3 or self._last_static_meta.get("kind") == "painter":
+        if page == 4 or self._last_static_meta.get("kind") == "painter":
             return {
                 "kind": "painter",
                 "keys": {str(k): list(v) for k, v in self.painter_frame.items()},
@@ -2181,6 +2452,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._refresh_chip_group(self._preset_cards, self._selected_preset)
         self._refresh_chip_group(self._anim_mode_chips, self._selected_anim)
         self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
+        self._refresh_chip_group(self._reactive_mode_chips, self._selected_reactive_mode)
+        self._refresh_chip_group(self._reactive_pal_chips, self._selected_reactive_pal)
         self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)
         self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
         self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
@@ -2227,6 +2500,34 @@ class Eva7MaterialWindow(QMainWindow):
             else:
                 self.current_frame = self._anim_engine.render(0.0)
                 self.canvas.set_frame(self.current_frame)
+        elif kind == "reactive":
+            self._active_kind = "reactive"
+            mode = str(cfg.get("mode", "ripple"))
+            if mode in REACTIVE_MODES:
+                self._selected_reactive_mode = mode
+            if cfg.get("colors"):
+                self._selected_reactive_pal = "__custom__"
+                for idx, btn in enumerate((self.reactive_c1, self.reactive_c2, self.reactive_c3)):
+                    if idx < len(cfg["colors"]):
+                        try:
+                            btn.set_rgb(parse_hex_color(cfg["colors"][idx]))
+                        except ValueError:
+                            pass
+            elif cfg.get("palette") in PALETTES:
+                self._selected_reactive_pal = str(cfg["palette"])
+            self.reactive_speed.blockSignals(True)
+            self.reactive_speed.setValue(int(round(float(cfg.get("speed", 1.0)) * 10)))
+            self.reactive_speed.blockSignals(False)
+            self.reactive_bg.blockSignals(True)
+            self.reactive_bg.setValue(int(round(float(cfg.get("bg_level", 0.0)) * 100)))
+            self.reactive_bg.blockSignals(False)
+            self._sync_reactive_params()
+            self._refresh_chip_group(self._reactive_mode_chips, self._selected_reactive_mode)
+            self._refresh_chip_group(self._reactive_pal_chips, self._selected_reactive_pal)
+            self._apply_dynamic_theme(self._current_reactive_palette(), force=True)
+            self._select_page(2)
+            if is_service_active():
+                self._start_reactive(initial_led=None)
         elif kind == "audio":
             self._active_kind = "audio"
             mode = str(cfg.get("mode", "spectrum"))
@@ -2253,7 +2554,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
             self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
             self._apply_dynamic_theme(self._current_audio_palette(), force=True)
-            self._select_page(2)
+            self._select_page(3)
             if is_service_active():
                 self._start_audio()
         elif kind == "hw":
@@ -2275,7 +2576,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
             self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
             self._apply_dynamic_theme([self.hw_color.rgb], force=True)
-            self._select_page(4)
+            self._select_page(5)
             self._start_hw_preview()
         elif kind == "preset":
             name = str(cfg.get("name", "cyberpunk"))
@@ -2289,7 +2590,7 @@ class Eva7MaterialWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         was_live = (
-            self._active_kind in ("anim", "audio")
+            self._active_kind in ("anim", "reactive", "audio")
             and self._anim_thread is not None
             and self._anim_thread.is_alive()
         )

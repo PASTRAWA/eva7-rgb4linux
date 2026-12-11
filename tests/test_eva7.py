@@ -22,9 +22,15 @@ from eva7_rgb.effects import (
     parse_hex_color,
     rgb_to_hex,
 )
-from eva7_rgb.keymap import KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
+from eva7_rgb.keymap import HID_USAGE_TO_LED, KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
 from eva7_rgb.m3_theme import build_m3_dark_palette, build_qss, extract_seed_hue
 from eva7_rgb.protocol import HW_MODES, _make_report
+from eva7_rgb.reactive import (
+    REACTIVE_MODES,
+    ReactiveEngine,
+    parse_boot_report,
+    parse_nkro_report,
+)
 from eva7_rgb.service import (
     _build_static_frame,
     format_autostart_summary,
@@ -149,6 +155,46 @@ class TestAudioVisualizer(unittest.TestCase):
                 for led, (r, g, b) in frame.items():
                     self.assertIn(led, KEYS_BY_LED)
                     self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+
+
+class TestReactiveTyping(unittest.TestCase):
+    def test_hid_usage_table_unique_88(self):
+        self.assertEqual(len(HID_USAGE_TO_LED), 88)
+
+    def test_parse_boot_and_nkro_reports(self):
+        # LCtrl (bit 0 -> 0xE0) + LShift (bit 1 -> 0xE1) + 'W' (0x1A) + 'A' (0x04)
+        boot = bytes([0x03, 0x00, 0x1A, 0x04, 0x00, 0x00, 0x00, 0x00])
+        leds = parse_boot_report(boot)
+        self.assertEqual(leds, {HID_USAGE_TO_LED[0xE0], HID_USAGE_TO_LED[0xE1], HID_USAGE_TO_LED[0x1A], HID_USAGE_TO_LED[0x04]})
+
+        # NKRO report ID 0x02 with bits set for 0x04 ('A') and 0x2C ('Space')
+        nkro = bytearray(33)
+        nkro[0] = 0x02
+        nkro[1 + (0x04 // 8)] |= 1 << (0x04 % 8)
+        nkro[1 + (0x2C // 8)] |= 1 << (0x2C % 8)
+        self.assertEqual(parse_nkro_report(bytes(nkro)), {HID_USAGE_TO_LED[0x04], HID_USAGE_TO_LED[0x2C]})
+
+        # Non-keyboard mouse report ID 0x01 must return None
+        self.assertIsNone(parse_nkro_report(bytes([0x01, 0x00, 0x05, 0x00])))
+
+    def test_all_reactive_modes_trigger_and_render_88(self):
+        for mode in REACTIVE_MODES:
+            eng = ReactiveEngine(mode=mode, palette=PALETTES["cyberpunk"], speed=1.0, bg_level=0.0)
+            idle = eng.render(now=0.0)
+            self.assertEqual(len(idle), 88)
+            self.assertEqual(sum(sum(c) for c in idle.values()), 0)
+
+            eng.trigger(64, now=1.0)  # 'H' key center
+            active = eng.render(now=1.12)
+            self.assertEqual(len(active), 88)
+            self.assertGreater(sum(sum(c) for c in active.values()), 0, f"Reactive mode {mode} produced no light")
+            for led, (r, g, b) in active.items():
+                self.assertIn(led, KEYS_BY_LED)
+                self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+
+        summary = format_autostart_summary({"kind": "reactive", "mode": "ripple", "palette": "cyberpunk", "speed": 1.2, "bg_level": 0.1, "brightness": 255})
+        self.assertIn("ripple", summary)
+        self.assertIn("%10", summary)
 
 
 class TestM3Theme(unittest.TestCase):

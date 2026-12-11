@@ -123,6 +123,7 @@ KEYS: List[KeyInfo] = [
 MAX_LED_INDEX = max(k.led for k in KEYS)  # 106
 KEYS_BY_LED: Dict[int, KeyInfo] = {k.led: k for k in KEYS}
 KEYS_BY_NAME: Dict[str, KeyInfo] = {k.name.lower(): k for k in KEYS}
+HID_USAGE_TO_LED: Dict[int, int] = {k.hid_usage: k.led for k in KEYS}
 
 # Normalized physical center coordinates (0.0 .. 1.0) for smooth 2D gradients & animations
 MIN_X = min(k.x for k in KEYS)
