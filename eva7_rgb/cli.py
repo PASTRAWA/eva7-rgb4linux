@@ -7,6 +7,13 @@ import sys
 import time
 from typing import Dict, List
 
+from .ambilight import (
+    AMBILIGHT_MODES,
+    AmbilightEngine,
+    ScreenAmbilightCapture,
+    ScreenCaptureError,
+    clear_restore_token,
+)
 from .audio import (
     AUDIO_MODES,
     AUDIO_SOURCES,
@@ -90,6 +97,10 @@ def cmd_list(_args: argparse.Namespace) -> int:
 
     print("\nTuşa Bastıkça Çalışan Tepkili Modlar (eva7-rgb reactive <mod> --palette <palet>):")
     for name, meta in REACTIVE_MODES.items():
+        print(f"  {name:16s} - {meta['label']}")
+
+    print("\nEkran Ambilight Modları (eva7-rgb ambilight <mod>):")
+    for name, meta in AMBILIGHT_MODES.items():
         print(f"  {name:16s} - {meta['label']}")
 
     print("\nSes & Müzik Modları (eva7-rgb audio <mod> [--source system|mic]):")
@@ -316,6 +327,52 @@ def cmd_reactive(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ambilight(args: argparse.Namespace) -> int:
+    if args.mode not in AMBILIGHT_MODES:
+        print(f"Bilinmeyen ambilight modu: {args.mode}. 'eva7-rgb list' ile kontrol edin.", file=sys.stderr)
+        return 2
+    if args.reset_screen:
+        clear_restore_token()
+
+    engine = AmbilightEngine(
+        mode=args.mode,
+        saturation=args.saturation,
+        smoothing=args.smoothing,
+    )
+    interval = 1.0 / max(5, min(30, args.fps))
+    running = True
+    stop_service_if_running()
+
+    def _stop(_sig, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    print(
+        f"Ekran Ambilight başlatılıyor: {args.mode} | canlılık={args.saturation}x | "
+        f"yumuşatma={args.smoothing} | parlaklık={args.brightness} | {args.fps} FPS "
+        "(Durdurmak için Ctrl+C)"
+    )
+    with ScreenAmbilightCapture(fps=args.fps, force_prompt=args.reset_screen) as cap:
+        with Eva7Keyboard() as kb:
+            kb.enter_streaming_mode()
+            while running:
+                if cap.error:
+                    raise ScreenCaptureError(cap.error)
+                tick = time.monotonic()
+                grid, has_frame = cap.get_grid()
+                if has_frame:
+                    frame = engine.render(grid, has_frame=True)
+                    kb.stream_frame(frame, brightness=args.brightness)
+                elapsed = time.monotonic() - tick
+                if elapsed < interval:
+                    time.sleep(interval - elapsed)
+    print("\nEkran Ambilight durduruldu.")
+    return 0
+
+
 def cmd_reset(_args: argparse.Namespace) -> int:
     stop_service_if_running()
     with Eva7Keyboard() as kb:
@@ -405,6 +462,18 @@ def cmd_autostart(args: argparse.Namespace) -> int:
                     print(f"Bilinmeyen palet: {args.palette}", file=sys.stderr)
                     return 2
                 cfg["palette"] = args.palette.lower()
+        elif args.ambilight:
+            if args.ambilight not in AMBILIGHT_MODES:
+                print(f"Bilinmeyen ambilight modu: {args.ambilight}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "ambilight",
+                "mode": args.ambilight,
+                "saturation": args.saturation,
+                "smoothing": args.smoothing,
+                "brightness": args.brightness,
+                "fps": min(30, max(5, args.fps)),
+            }
         elif args.preset:
             if args.preset.lower() not in STATIC_PRESETS:
                 print(f"Bilinmeyen preset: {args.preset}", file=sys.stderr)
@@ -498,6 +567,9 @@ def build_parser() -> argparse.ArgumentParser:
     aen.add_argument("--animate", choices=list(ANIMATIONS.keys()), help="Otomatik başlatılacak canlı animasyon")
     aen.add_argument("--reactive", choices=list(REACTIVE_MODES.keys()), help="Otomatik başlatılacak tuş tepkili animasyon")
     aen.add_argument("--bg", type=int, default=0, help="Tepkili mod arka plan ışığı 0-40%% (varsayılan: 0)")
+    aen.add_argument("--ambilight", choices=list(AMBILIGHT_MODES.keys()), help="Otomatik başlatılacak ekran ambilight modu")
+    aen.add_argument("--saturation", type=float, default=1.5, help="Ambilight renk canlılığı 0.8-2.5 (varsayılan: 1.5)")
+    aen.add_argument("--smoothing", type=float, default=0.45, help="Ambilight geçiş yumuşatma 0.0-0.9 (varsayılan: 0.45)")
     aen.add_argument("--audio", choices=list(AUDIO_MODES.keys()), help="Otomatik başlatılacak ses/müzik modu")
     aen.add_argument("--source", choices=list(AUDIO_SOURCES.keys()), default="system", help="Ses kaynağı: system veya mic")
     aen.add_argument("--device", help="Özel PipeWire/PulseAudio cihaz adı")
@@ -569,6 +641,15 @@ def build_parser() -> argparse.ArgumentParser:
     sr.add_argument("--fps", type=int, default=30, help="Saniyedeki kare sayısı (varsayılan: 30)")
     sr.set_defaults(func=cmd_reactive)
 
+    samb = sub.add_parser("ambilight", help="Ekran renklerini canlı olarak klavyeye yansıt (Screen Sync)")
+    samb.add_argument("mode", nargs="?", default="full-screen", choices=list(AMBILIGHT_MODES.keys()), help="Eşleme modu (varsayılan: full-screen)")
+    samb.add_argument("--saturation", type=float, default=1.5, help="Renk canlılığı / doygunluk 0.8-2.5 (varsayılan: 1.5)")
+    samb.add_argument("--smoothing", type=float, default=0.45, help="Geçiş yumuşatma 0.0-0.9 (varsayılan: 0.45)")
+    samb.add_argument("--brightness", type=int, default=255, help="Parlaklık 0-255 (varsayılan: 255)")
+    samb.add_argument("--fps", type=int, default=24, help="Saniyedeki kare sayısı (varsayılan: 24)")
+    samb.add_argument("--reset-screen", action="store_true", help="Kayıtlı ekran paylaşım iznini sıfırla ve yeniden monitör seç")
+    samb.set_defaults(func=cmd_ambilight)
+
     sh = sub.add_parser("hw", help="Klavyenin dahili donanım modunu seç (0x88/0x89)")
     sh.add_argument("mode", help="Mod adı veya ID (örn: always-on, rotating-storm, spectrum, 1..11)")
     sh.add_argument("--color", default="#00d4ff", help="Renk (#RRGGBB)")
@@ -589,6 +670,6 @@ def main(argv: List[str] = None) -> int:
         return 0
     try:
         return args.func(args)
-    except (Eva7Error, AudioCaptureError, ReactiveInputError, ValueError, RuntimeError) as exc:
+    except (Eva7Error, AudioCaptureError, ReactiveInputError, ScreenCaptureError, ValueError, RuntimeError) as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 1

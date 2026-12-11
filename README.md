@@ -15,6 +15,7 @@ Native Linux userspace RGB driver, custom color-combination engine, real-time an
 - **10 Real-Time Custom Animations (`MI_03` `0xF1` streaming)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash` with customizable palettes, speed, and full `0–100%` brightness control.
 - **6 Real-Time Reactive Typing Modes (`reactive`)** — passive hidraw key-listener (`input0` 6KRO + `input1` NKRO, zero `evdev`/`input` group needed, works on Wayland/X11/systemd!) powering `ripple`, `fade`, `cross` (laser crosshair), `splash`, `spark`, and `heatmap` with customizable palettes, speed, and optional dim ambient base glow.
 - **PipeWire Sound & Music Visualizer (`audio`)** — 5 real-time FFT reactive modes (`spectrum` 17-band EQ, `center-bars` symmetric mirror EQ, `bass-pulse` beat flash, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`) with adaptive auto-gain and sensitivity control.
+- **Screen Ambilight / Screen Sync (`ambilight`)** — captures live screen colors via native Wayland XDG Desktop Portal ScreenCast (`PipeWire` + GStreamer `24x12` ultra-low-CPU stream with persistent permission token; automatic X11 `ffmpeg` / KDE `spectacle` fallback) in 4 modes (`full-screen`, `bottom-edge`, `edge-glow`, `dominant`) with color saturation & smoothing controls.
 - **Material Design 3 + Dynamic Material You GUI (PySide6 / Qt 6)** — Left Navigation Rail, realistic sculpted matte 88-key keyboard visualizer with under-key RGB glow, live color-swatch preset cards, instant apply, dynamic tonal accents matching your active palette, and automatic GTK 3 fallback if PySide6 is not installed.
 - **All 11 Hardware Built-in Modes (`0x88` / `0x89`)** — full brightness, speed, direction, color, colorful toggle, and factory reset support.
 - **Autostart Background Service (`systemd --user`)** — automatically starts your favorite live animation or color theme on login and seamlessly reconnects whenever you plug the keyboard USB cable back in.
@@ -94,6 +95,11 @@ eva7-rgb reactive fade --palette aurora --bg 10
 eva7-rgb reactive cross --colors "#ff0066,#00ffff"
 eva7-rgb reactive heatmap --palette fire
 
+# Screen Ambilight / Screen Sync (Wayland Portal PipeWire or X11)
+eva7-rgb ambilight full-screen --saturation 1.5 --smoothing 0.45
+eva7-rgb ambilight bottom-edge --saturation 1.7
+eva7-rgb ambilight dominant
+
 # PipeWire Sound & Music Visualizer (system audio or microphone)
 eva7-rgb audio spectrum --palette cyberpunk
 eva7-rgb audio center-bars --palette aurora --sensitivity 1.3
@@ -115,6 +121,7 @@ Live animations can run automatically in the background as a user service (even 
 # Enable autostart with a live animation, reactive typing, or PipeWire music visualizer
 eva7-rgb autostart enable --animate plasma --palette aurora --speed 1.2 --brightness 255
 eva7-rgb autostart enable --reactive ripple --palette cyberpunk --bg 8 --brightness 255
+eva7-rgb autostart enable --ambilight full-screen --saturation 1.5 --smoothing 0.45 --brightness 255
 eva7-rgb autostart enable --audio spectrum --source system --palette cyberpunk
 
 # Or autostart with a custom color gradient / preset

@@ -40,6 +40,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ambilight import (
+    AMBILIGHT_MODES,
+    AmbilightEngine,
+    ScreenAmbilightCapture,
+    clear_restore_token,
+)
 from .audio import (
     AUDIO_MODES,
     AUDIO_SOURCES,
@@ -114,7 +120,7 @@ class NavRailButton(QWidget):
         self._selected = False
         self._hovered = False
         self._palette: M3Palette = build_m3_dark_palette()
-        self.setFixedSize(84, 62)
+        self.setFixedSize(84, 56)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_selected(self, selected: bool) -> None:
@@ -168,6 +174,11 @@ class NavRailButton(QWidget):
             bars = [(-6.5, 5), (-2.2, 11), (2.2, 8), (6.5, 13)]
             for bx, bh in bars:
                 p.drawLine(QPointF(cx + bx, cy + 6.5), QPointF(cx + bx, cy + 6.5 - bh))
+        elif self.icon_name == "ambilight":
+            # Clean monitor screen with subtle Ambilight halo rays
+            p.drawRoundedRect(QRectF(cx - 7.2, cy - 5.8, 14.4, 9.6), 1.6, 1.6)
+            p.drawLine(QPointF(cx - 3.2, cy + 6.4), QPointF(cx + 3.2, cy + 6.4))
+            p.drawLine(QPointF(cx, cy + 3.8), QPointF(cx, cy + 6.4))
         elif self.icon_name == "paint":
             # Single sculpted keycap with center LED dot
             p.drawRoundedRect(QRectF(cx - 7.5, cy - 6.5, 15, 13), 3.0, 3.0)
@@ -186,7 +197,7 @@ class NavRailButton(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        pill_rect = QRectF((self.width() - 56) / 2.0, 6, 56, 32)
+        pill_rect = QRectF((self.width() - 56) / 2.0, 3, 56, 30)
         if self._selected:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(self._palette.secondary_container))
@@ -212,7 +223,7 @@ class NavRailButton(QWidget):
         font.setWeight(weight)
         p.setFont(font)
         p.setPen(txt_col)
-        p.drawText(QRectF(0, 41, self.width(), 18), Qt.AlignmentFlag.AlignCenter, self.label_text)
+        p.drawText(QRectF(0, 36, self.width(), 18), Qt.AlignmentFlag.AlignCenter, self.label_text)
 
 
 class SwatchCard(QWidget):
@@ -995,6 +1006,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._selected_audio_mode = "spectrum"
         self._selected_audio_src = "system"
         self._selected_audio_pal = "cyberpunk"
+        self._selected_ambi_mode = "full-screen"
         self._selected_hw_mode = "rotating-storm"
         self._selected_hw_dir = 0
 
@@ -1007,6 +1019,9 @@ class Eva7MaterialWindow(QMainWindow):
         self._audio_engine = AudioVisualizerEngine("spectrum", PALETTES["cyberpunk"], sensitivity=1.0)
         self._audio_lock = threading.Lock()
         self._audio_capture: Optional[PipeWireAudioCapture] = None
+        self._ambi_engine = AmbilightEngine("full-screen", saturation=1.5, smoothing=0.45)
+        self._ambi_lock = threading.Lock()
+        self._ambi_capture: Optional[ScreenAmbilightCapture] = None
         self._hw_lock = threading.Lock()
 
         self._signals = WorkerSignals()
@@ -1028,6 +1043,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._audio_mode_chips: Dict[str, QPushButton] = {}
         self._audio_src_chips: Dict[str, QPushButton] = {}
         self._audio_pal_chips: Dict[str, PaletteChip] = {}
+        self._ambi_mode_chips: Dict[str, QPushButton] = {}
         self._hw_mode_chips: Dict[str, QPushButton] = {}
         self._hw_dir_chips: Dict[int, QPushButton] = {}
 
@@ -1097,6 +1113,7 @@ class Eva7MaterialWindow(QMainWindow):
             ("anim", "Animasyon"),
             ("reactive", "Tepkili"),
             ("audio", "Müzik"),
+            ("ambilight", "Ekran"),
             ("paint", "Boyama"),
             ("hw", "Donanım"),
         ]
@@ -1169,12 +1186,13 @@ class Eva7MaterialWindow(QMainWindow):
         panel_lay.setSpacing(0)
 
         self.stack = QStackedWidget()
-        self.stack.addWidget(self._build_presets_page())   # 0
-        self.stack.addWidget(self._build_anim_page())      # 1
-        self.stack.addWidget(self._build_reactive_page())  # 2
-        self.stack.addWidget(self._build_audio_page())     # 3
-        self.stack.addWidget(self._build_painter_page())   # 4
-        self.stack.addWidget(self._build_hw_page())        # 5
+        self.stack.addWidget(self._build_presets_page())    # 0
+        self.stack.addWidget(self._build_anim_page())       # 1
+        self.stack.addWidget(self._build_reactive_page())   # 2
+        self.stack.addWidget(self._build_audio_page())      # 3
+        self.stack.addWidget(self._build_ambilight_page())  # 4
+        self.stack.addWidget(self._build_painter_page())    # 5
+        self.stack.addWidget(self._build_hw_page())         # 6
         panel_lay.addWidget(self.stack)
 
         main_lay.addWidget(panel, stretch=1)
@@ -1580,6 +1598,95 @@ class Eva7MaterialWindow(QMainWindow):
         lay.addStretch(1)
         return page
 
+    def _build_ambilight_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        t1 = QLabel("Ekran Ambilight (Screen Sync)")
+        t1.setObjectName("SectionTitle")
+        lay.addWidget(t1)
+
+        info = QLabel(
+            "Wayland (PipeWire ScreenCast) üzerinden ekran renklerini canlı yakalayıp 88 tuşa yansıtır. "
+            "İlk başlatmada KDE ekran paylaşım onayı ister ve izni hatırlar."
+        )
+        info.setObjectName("MutedLabel")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+
+        mode_grid = QGridLayout()
+        mode_grid.setSpacing(8)
+        for idx, (key, meta) in enumerate(AMBILIGHT_MODES.items()):
+            lbl = meta["label"].replace("&", "&&")
+            btn = QPushButton(lbl)
+            btn.setProperty("variant", "chip")
+            btn.setMinimumHeight(40)
+            btn.setToolTip(meta["desc"])
+            btn.clicked.connect(lambda _c=False, k=key: self._on_ambi_mode_picked(k))
+            self._ambi_mode_chips[key] = btn
+            mode_grid.addWidget(btn, idx // 2, idx % 2)
+        lay.addLayout(mode_grid)
+
+        ctrl = QFrame()
+        ctrl.setObjectName("SubCard")
+        clay = QHBoxLayout(ctrl)
+        clay.setContentsMargins(12, 10, 12, 10)
+        clay.setSpacing(10)
+
+        slbl = QLabel("Canlılık")
+        slbl.setObjectName("MutedLabel")
+        slbl.setToolTip("Ekrandaki soluk tonları LED'lerde daha canlı gösterir")
+        clay.addWidget(slbl)
+
+        self.ambi_sat = QSlider(Qt.Orientation.Horizontal)
+        self.ambi_sat.setRange(8, 25)  # 0.8x .. 2.5x
+        self.ambi_sat.setValue(15)
+        self.ambi_sat.setFixedWidth(115)
+        self.ambi_sat.valueChanged.connect(self._sync_ambi_params)
+        clay.addWidget(self.ambi_sat)
+
+        self.ambi_sat_lbl = QLabel("1.5x")
+        self.ambi_sat_lbl.setObjectName("MutedLabel")
+        self.ambi_sat_lbl.setFixedWidth(34)
+        clay.addWidget(self.ambi_sat_lbl)
+
+        clay.addSpacing(8)
+        smlbl = QLabel("Yumuşatma")
+        smlbl.setObjectName("MutedLabel")
+        smlbl.setToolTip("Sahne geçişlerinde titreşimi azaltır (%0 = anlık, %85 = sinema akışı)")
+        clay.addWidget(smlbl)
+
+        self.ambi_smooth = QSlider(Qt.Orientation.Horizontal)
+        self.ambi_smooth.setRange(0, 85)  # 0% .. 85%
+        self.ambi_smooth.setValue(45)
+        self.ambi_smooth.setFixedWidth(115)
+        self.ambi_smooth.valueChanged.connect(self._sync_ambi_params)
+        clay.addWidget(self.ambi_smooth)
+
+        self.ambi_smooth_lbl = QLabel("%45")
+        self.ambi_smooth_lbl.setObjectName("MutedLabel")
+        self.ambi_smooth_lbl.setFixedWidth(34)
+        clay.addWidget(self.ambi_smooth_lbl)
+
+        clay.addStretch(1)
+
+        repick_btn = QPushButton("Ekran Seç")
+        repick_btn.setProperty("variant", "chip")
+        repick_btn.setToolTip("Kayıtlı ekran paylaşım iznini sıfırlayıp monitör seçim penceresini açar")
+        repick_btn.clicked.connect(self._on_ambi_repick_screen)
+        clay.addWidget(repick_btn)
+
+        stop_btn = QPushButton("Durdur")
+        stop_btn.setProperty("variant", "chip")
+        stop_btn.clicked.connect(self._on_stop_live_clicked)
+        clay.addWidget(stop_btn)
+
+        lay.addWidget(ctrl)
+        lay.addStretch(1)
+        return page
+
     def _build_painter_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -1750,12 +1857,12 @@ class Eva7MaterialWindow(QMainWindow):
         self.stack.setCurrentIndex(idx)
         for i, btn in enumerate(self._nav_buttons):
             btn.set_selected(i == idx)
-        self.canvas.paint_enabled = (idx == 4)
+        self.canvas.paint_enabled = (idx == 5)
         self.canvas.click_trigger_enabled = (idx == 2)
-        if idx not in (2, 4):
+        if idx not in (2, 5):
             self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
-        self.flash_btn.setVisible(idx in (0, 4))
-        if idx == 4:
+        self.flash_btn.setVisible(idx in (0, 5))
+        if idx == 5:
             self._stop_live_worker()
             self.canvas.set_frame(self.painter_frame)
 
@@ -1765,7 +1872,7 @@ class Eva7MaterialWindow(QMainWindow):
     def _on_worker_frame(self, frame: object) -> None:
         if not isinstance(frame, dict):
             return
-        if self._active_kind not in ("anim", "reactive", "audio") or self._anim_stop.is_set():
+        if self._active_kind not in ("anim", "reactive", "audio", "ambilight") or self._anim_stop.is_set():
             return
         self.current_frame = frame
         self.canvas.set_frame(frame)
@@ -1804,7 +1911,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.canvas.set_brightness(self.brightness)
         if not self.connected:
             return
-        if self._active_kind in ("anim", "reactive", "audio"):
+        if self._active_kind in ("anim", "reactive", "audio", "ambilight"):
             if self._anim_thread and self._anim_thread.is_alive():
                 return
             if is_service_active():
@@ -1837,6 +1944,9 @@ class Eva7MaterialWindow(QMainWindow):
         if self._reactive_listener is not None:
             self._reactive_listener.stop()
             self._reactive_listener = None
+        if self._ambi_capture is not None:
+            self._ambi_capture.stop()
+            self._ambi_capture = None
 
     def _on_stop_live_clicked(self) -> None:
         self._stop_live_worker()
@@ -1899,7 +2009,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._set_message(f"Özel gradyan uygulandı ({', '.join(rgb_to_hex(c) for c in cols)} · {int(angle)}°)")
 
     def _on_save_current_flash(self) -> None:
-        target = self.painter_frame if self.stack.currentIndex() == 4 else self.current_frame
+        target = self.painter_frame if self.stack.currentIndex() == 5 else self.current_frame
         self._send_static_frame(target, save=True)
 
     # --- Live Animations (Instant Apply) ---
@@ -2175,6 +2285,89 @@ class Eva7MaterialWindow(QMainWindow):
             f"Tuş tepkili aktif: {REACTIVE_MODES[self._selected_reactive_mode]['label']} — klavyede yaz veya tuşa tıkla{listen_note}"
         )
 
+    # --- Screen Ambilight (Screen Sync) ---
+
+    def _on_ambi_mode_picked(self, key: str) -> None:
+        self._selected_ambi_mode = key
+        self._refresh_chip_group(self._ambi_mode_chips, key)
+        if self._active_kind == "ambilight" and self._anim_thread and self._anim_thread.is_alive():
+            self._sync_ambi_params()
+            self._set_message(f"Ekran Ambilight: {AMBILIGHT_MODES[key]['label']}")
+        else:
+            self._start_ambilight(force_prompt=False)
+
+    def _on_ambi_repick_screen(self) -> None:
+        clear_restore_token()
+        self._start_ambilight(force_prompt=True)
+
+    def _sync_ambi_params(self, *_args) -> None:
+        sat = self.ambi_sat.value() / 10.0
+        sm_pct = self.ambi_smooth.value()
+        self.ambi_sat_lbl.setText(f"{sat:.1f}x")
+        self.ambi_smooth_lbl.setText(f"%{sm_pct}")
+        with self._ambi_lock:
+            self._ambi_engine.mode = self._selected_ambi_mode
+            self._ambi_engine.saturation = sat
+            self._ambi_engine.smoothing = sm_pct / 100.0
+        if self._active_kind == "ambilight" and is_service_active() and not (self._anim_thread and self._anim_thread.is_alive()):
+            reload_service(self._build_current_autostart_config())
+
+    def _start_ambilight(self, force_prompt: bool = False) -> None:
+        self._stop_live_worker()
+        self._user_stopped = False
+        if stop_service_if_running():
+            self._refresh_autostart_buttons()
+        self._active_kind = "ambilight"
+        self._sync_ambi_params()
+        self._anim_stop.clear()
+
+        cap = ScreenAmbilightCapture(fps=24, force_prompt=force_prompt)
+        cap.start()
+        self._ambi_capture = cap
+
+        def worker() -> None:
+            if self.connected:
+                try:
+                    with self._hw_lock:
+                        self.kb.enter_streaming_mode()
+                except Eva7Error as exc:
+                    self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
+                    cap.stop()
+                    return
+            announced = False
+            try:
+                while not self._anim_stop.is_set():
+                    if cap.error:
+                        self._signals.status_text.emit(f"Ekran yakalama hatası: {cap.error}")
+                        break
+                    tick = time.monotonic()
+                    grid, has_frame = cap.get_grid()
+                    if has_frame:
+                        if not announced:
+                            announced = True
+                            self._signals.status_text.emit(
+                                f"Ekran Ambilight aktif ({cap.backend_name}): {AMBILIGHT_MODES[self._selected_ambi_mode]['label']}"
+                            )
+                        with self._ambi_lock:
+                            frame = self._ambi_engine.render(grid, has_frame=True)
+                        self._signals.frame_ready.emit(frame)
+                        if self.connected:
+                            try:
+                                with self._hw_lock:
+                                    self.kb.stream_frame(frame, brightness=self.brightness)
+                            except Eva7Error as exc:
+                                self._signals.status_text.emit(f"Akış kesildi: {exc}")
+                                break
+                    dt = time.monotonic() - tick
+                    if dt < 0.042:
+                        self._anim_stop.wait(0.042 - dt)
+            finally:
+                cap.stop()
+
+        self._anim_thread = threading.Thread(target=worker, daemon=True)
+        self._anim_thread.start()
+        self._set_message("Ekran paylaşım akışı başlatılıyor (ilk açılışta monitörü onaylayın)...")
+
     # --- Per-Key Painter ---
 
     def _pick_quick_brush(self, col: RGB) -> None:
@@ -2391,6 +2584,16 @@ class Eva7MaterialWindow(QMainWindow):
                 cfg["palette"] = self._selected_audio_pal
             return cfg
 
+        if self._active_kind == "ambilight" or page == 4:
+            return {
+                "kind": "ambilight",
+                "mode": self._selected_ambi_mode,
+                "saturation": round(self.ambi_sat.value() / 10.0, 2),
+                "smoothing": round(self.ambi_smooth.value() / 100.0, 2),
+                "brightness": self.brightness,
+                "fps": 24,
+            }
+
         if self._active_kind == "anim" or page == 1:
             cfg = {
                 "kind": "animate",
@@ -2405,7 +2608,7 @@ class Eva7MaterialWindow(QMainWindow):
                 cfg["palette"] = self._selected_anim_pal
             return cfg
 
-        if self._active_kind == "hw" or page == 5:
+        if self._active_kind == "hw" or page == 6:
             return {
                 "kind": "hw",
                 "mode": self._selected_hw_mode,
@@ -2416,7 +2619,7 @@ class Eva7MaterialWindow(QMainWindow):
                 "brightness": self.brightness,
             }
 
-        if page == 4 or self._last_static_meta.get("kind") == "painter":
+        if page == 5 or self._last_static_meta.get("kind") == "painter":
             return {
                 "kind": "painter",
                 "keys": {str(k): list(v) for k, v in self.painter_frame.items()},
@@ -2457,6 +2660,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)
         self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
         self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
+        self._refresh_chip_group(self._ambi_mode_chips, self._selected_ambi_mode)
         self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
         self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
 
@@ -2557,6 +2761,22 @@ class Eva7MaterialWindow(QMainWindow):
             self._select_page(3)
             if is_service_active():
                 self._start_audio()
+        elif kind == "ambilight":
+            self._active_kind = "ambilight"
+            mode = str(cfg.get("mode", "full-screen"))
+            if mode in AMBILIGHT_MODES:
+                self._selected_ambi_mode = mode
+            self.ambi_sat.blockSignals(True)
+            self.ambi_sat.setValue(int(round(float(cfg.get("saturation", 1.5)) * 10)))
+            self.ambi_sat.blockSignals(False)
+            self.ambi_smooth.blockSignals(True)
+            self.ambi_smooth.setValue(int(round(float(cfg.get("smoothing", 0.45)) * 100)))
+            self.ambi_smooth.blockSignals(False)
+            self._sync_ambi_params()
+            self._refresh_chip_group(self._ambi_mode_chips, self._selected_ambi_mode)
+            self._select_page(4)
+            if is_service_active():
+                self._start_ambilight(force_prompt=False)
         elif kind == "hw":
             self._active_kind = "hw"
             mode = str(cfg.get("mode", "rotating-storm"))
@@ -2576,7 +2796,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
             self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
             self._apply_dynamic_theme([self.hw_color.rgb], force=True)
-            self._select_page(5)
+            self._select_page(6)
             self._start_hw_preview()
         elif kind == "preset":
             name = str(cfg.get("name", "cyberpunk"))
@@ -2590,7 +2810,7 @@ class Eva7MaterialWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         was_live = (
-            self._active_kind in ("anim", "reactive", "audio")
+            self._active_kind in ("anim", "reactive", "audio", "ambilight")
             and self._anim_thread is not None
             and self._anim_thread.is_alive()
         )

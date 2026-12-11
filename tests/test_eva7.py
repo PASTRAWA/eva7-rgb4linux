@@ -3,6 +3,12 @@
 import math
 import unittest
 
+from eva7_rgb.ambilight import (
+    AMBILIGHT_MODES,
+    GRID_H,
+    GRID_W,
+    AmbilightEngine,
+)
 from eva7_rgb.audio import (
     AUDIO_MODES,
     FFT_SIZE,
@@ -195,6 +201,41 @@ class TestReactiveTyping(unittest.TestCase):
         summary = format_autostart_summary({"kind": "reactive", "mode": "ripple", "palette": "cyberpunk", "speed": 1.2, "bg_level": 0.1, "brightness": 255})
         self.assertIn("ripple", summary)
         self.assertIn("%10", summary)
+
+
+class TestAmbilight(unittest.TestCase):
+    def _make_split_grid(self) -> bytes:
+        # Left half pure red, right half pure cyan (bottom row vivid green)
+        buf = bytearray(GRID_W * GRID_H * 3)
+        for y in range(GRID_H):
+            for x in range(GRID_W):
+                i = (y * GRID_W + x) * 3
+                if y >= GRID_H - 3:
+                    buf[i : i + 3] = bytes((0, 230, 60))
+                elif x < GRID_W // 2:
+                    buf[i : i + 3] = bytes((240, 20, 20))
+                else:
+                    buf[i : i + 3] = bytes((0, 210, 255))
+        return bytes(buf)
+
+    def test_all_ambilight_modes_render_88_keys_and_spatial_mapping(self):
+        grid = self._make_split_grid()
+        for mode in AMBILIGHT_MODES:
+            eng = AmbilightEngine(mode=mode, saturation=1.4, smoothing=0.0)
+            frame = eng.render(grid, has_frame=True)
+            self.assertEqual(len(frame), 88, f"Ambilight mode {mode} missing keys")
+            for led, (r, g, b) in frame.items():
+                self.assertIn(led, KEYS_BY_LED)
+                self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+
+        # Full-screen spatial verification: Esc (top-left) is red, Pause (top-right) is cyan
+        fs = AmbilightEngine(mode="full-screen", saturation=1.2, smoothing=0.0).render(grid, has_frame=True)
+        self.assertGreater(fs[0][0], fs[0][2] + 100)    # Esc red > blue
+        self.assertGreater(fs[15][2], fs[15][0] + 100)  # Pause blue > red
+
+        summary = format_autostart_summary({"kind": "ambilight", "mode": "full-screen", "saturation": 1.5, "smoothing": 0.45, "brightness": 255})
+        self.assertIn("full-screen", summary)
+        self.assertIn("1.5x", summary)
 
 
 class TestM3Theme(unittest.TestCase):

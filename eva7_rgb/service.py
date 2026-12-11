@@ -8,6 +8,12 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
+from .ambilight import (
+    AMBILIGHT_MODES,
+    AmbilightEngine,
+    ScreenAmbilightCapture,
+    ScreenCaptureError,
+)
 from .audio import (
     AUDIO_MODES,
     AudioCaptureError,
@@ -174,6 +180,12 @@ def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
             f"Tuş Tepkili: {cfg.get('mode', 'ripple')} | palet={pal} | "
             f"hız={cfg.get('speed', 1.0)} | arka_plan=%{bg_pct} | parlaklık={bright}"
         )
+    if kind == "ambilight":
+        return (
+            f"Ekran Ambilight: {cfg.get('mode', 'full-screen')} | "
+            f"canlılık={cfg.get('saturation', 1.5)}x | yumuşatma={int(round(float(cfg.get('smoothing', 0.45)) * 100))}% | "
+            f"parlaklık={bright}"
+        )
     if kind == "preset":
         name = str(cfg.get("name", "cyberpunk")).lower()
         if name not in STATIC_PRESETS:
@@ -325,6 +337,30 @@ def run_daemon() -> int:
                 finally:
                     listener.stop()
 
+            elif kind == "ambilight":
+                mode = str(cfg.get("mode", "full-screen"))
+                if mode not in AMBILIGHT_MODES:
+                    mode = "full-screen"
+                saturation = float(cfg.get("saturation", 1.5))
+                smoothing = float(cfg.get("smoothing", 0.45))
+                fps = max(5, min(30, int(cfg.get("fps", 24))))
+                interval = 1.0 / fps
+
+                engine = AmbilightEngine(mode=mode, saturation=saturation, smoothing=smoothing)
+                kb.enter_streaming_mode()
+                with ScreenAmbilightCapture(fps=fps) as cap:
+                    while running and not reload_flag:
+                        if cap.error:
+                            raise ScreenCaptureError(cap.error)
+                        tick = time.monotonic()
+                        grid, has_frame = cap.get_grid()
+                        if has_frame:
+                            frame = engine.render(grid, has_frame=True)
+                            kb.stream_frame(frame, brightness=brightness)
+                        elapsed = time.monotonic() - tick
+                        if elapsed < interval:
+                            time.sleep(interval - elapsed)
+
             elif kind == "hw":
                 mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
                 if mode_raw in HW_MODES:
@@ -360,7 +396,7 @@ def run_daemon() -> int:
                         break
                     time.sleep(2.0)
 
-        except (Eva7Error, AudioCaptureError, ReactiveInputError, OSError) as exc:
+        except (Eva7Error, AudioCaptureError, ReactiveInputError, ScreenCaptureError, OSError) as exc:
             # Keyboard unplugged or busy; wait and retry seamlessly
             print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
             time.sleep(2.0)
@@ -396,6 +432,12 @@ def format_autostart_summary(cfg: Optional[Dict[str, Any]]) -> str:
         return (
             f"Tuş Tepkili: {cfg.get('mode', 'ripple')} | palet={pal} | "
             f"hız={cfg.get('speed', 1.0)} | arka_plan=%{bg_pct} | parlaklık={bright}"
+        )
+    if kind == "ambilight":
+        return (
+            f"Ekran Ambilight: {cfg.get('mode', 'full-screen')} | "
+            f"canlılık={cfg.get('saturation', 1.5)}x | yumuşatma={int(round(float(cfg.get('smoothing', 0.45)) * 100))}% | "
+            f"parlaklık={bright}"
         )
     if kind == "preset":
         return f"Renk Kombinasyonu: {cfg.get('name')} | parlaklık={bright}"
