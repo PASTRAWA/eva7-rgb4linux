@@ -61,21 +61,31 @@ def hsv_rgb(h: float, s: float = 1.0, v: float = 1.0) -> RGB:
 
 # Named multi-color palettes (used by both static gradients and live animations)
 PALETTES: Dict[str, List[RGB]] = {
-    "cyberpunk":  [(255, 0, 128), (140, 0, 255), (0, 240, 255)],
-    "vaporwave":  [(255, 113, 206), (185, 103, 255), (1, 205, 254), (5, 255, 161)],
-    "sunset":     [(255, 45, 0), (255, 115, 0), (255, 0, 128), (75, 0, 175)],
-    "aurora":     [(0, 255, 140), (0, 210, 255), (110, 60, 255), (180, 0, 255)],
-    "fire":       [(255, 15, 0), (255, 95, 0), (255, 205, 0)],
-    "ocean":      [(0, 25, 130), (0, 110, 255), (0, 255, 220)],
-    "forest":     [(15, 130, 25), (80, 255, 40), (220, 255, 30)],
-    "toxic":      [(120, 255, 0), (0, 220, 90), (155, 0, 255)],
-    "ice-fire":   [(255, 30, 0), (255, 140, 0), (0, 170, 255), (0, 40, 255)],
-    "pastel":     [(255, 160, 190), (190, 160, 255), (140, 235, 255), (170, 255, 195)],
-    "candy":      [(255, 35, 110), (255, 210, 0), (0, 225, 255)],
-    "gold-noir":  [(40, 25, 0), (255, 165, 0), (255, 230, 90)],
-    "sakura":     [(255, 180, 210), (255, 70, 145), (255, 240, 248)],
-    "turkish":    [(230, 0, 20), (255, 255, 255), (230, 0, 20)],
-    "rainbow":    [(255, 0, 0), (255, 180, 0), (0, 255, 0), (0, 230, 255), (90, 0, 255), (255, 0, 180)],
+    "cyberpunk":    [(255, 0, 128), (140, 0, 255), (0, 240, 255)],
+    "vaporwave":    [(255, 113, 206), (185, 103, 255), (1, 205, 254), (5, 255, 161)],
+    "sunset":       [(255, 45, 0), (255, 115, 0), (255, 0, 128), (75, 0, 175)],
+    "aurora":       [(0, 255, 140), (0, 210, 255), (110, 60, 255), (180, 0, 255)],
+    "miami":        [(255, 35, 130), (255, 125, 195), (0, 235, 255)],
+    "dracula":      [(189, 147, 249), (255, 121, 198), (80, 250, 123), (139, 233, 253)],
+    "catppuccin":   [(245, 194, 231), (203, 166, 247), (137, 180, 250), (148, 226, 213), (250, 179, 135)],
+    "nord":         [(136, 192, 208), (94, 129, 172), (180, 142, 173), (163, 190, 140)],
+    "galaxy":       [(32, 0, 95), (120, 0, 255), (255, 0, 170), (0, 185, 255)],
+    "blood-moon":   [(55, 0, 10), (220, 0, 22), (255, 75, 0), (255, 210, 165)],
+    "fire":         [(255, 15, 0), (255, 95, 0), (255, 205, 0)],
+    "ocean":        [(0, 25, 130), (0, 110, 255), (0, 255, 220)],
+    "forest":       [(15, 130, 25), (80, 255, 40), (220, 255, 30)],
+    "toxic":        [(120, 255, 0), (0, 220, 90), (155, 0, 255)],
+    "cyber-lime":   [(20, 60, 0), (170, 255, 0), (0, 255, 175)],
+    "emerald-gold": [(0, 130, 70), (0, 255, 135), (255, 205, 0)],
+    "ice-fire":     [(255, 30, 0), (255, 140, 0), (0, 170, 255), (0, 40, 255)],
+    "amber-retro":  [(255, 85, 0), (255, 155, 15), (255, 228, 155)],
+    "gruvbox":      [(215, 35, 25), (235, 100, 15), (240, 175, 25), (155, 180, 25), (70, 175, 165)],
+    "pastel":       [(255, 160, 190), (190, 160, 255), (140, 235, 255), (170, 255, 195)],
+    "candy":        [(255, 35, 110), (255, 210, 0), (0, 225, 255)],
+    "gold-noir":    [(40, 25, 0), (255, 165, 0), (255, 230, 90)],
+    "sakura":       [(255, 180, 210), (255, 70, 145), (255, 240, 248)],
+    "turkish":      [(230, 0, 20), (255, 255, 255), (230, 0, 20)],
+    "rainbow":      [(255, 0, 0), (255, 180, 0), (0, 255, 0), (0, 230, 255), (90, 0, 255), (255, 0, 180)],
 }
 
 
@@ -221,11 +231,34 @@ def _preset_arctic_mint() -> Dict[int, RGB]:
     return frame
 
 
+def _preset_blood_moon() -> Dict[int, RGB]:
+    frame = generate_radial([(255, 210, 165), (255, 65, 0), (210, 0, 18), (55, 0, 10)], 0.5, 0.45)
+    for led in ZONES["wasd"] | {0}:
+        frame[led] = (255, 235, 210)
+    return frame
+
+
+def _preset_emerald_gold() -> Dict[int, RGB]:
+    frame = generate_gradient([(0, 120, 65), (0, 255, 130), (0, 140, 75)], angle_deg=20)
+    for led in ZONES["wasd"] | ZONES["arrows"] | ZONES["esc"] | ZONES["space"]:
+        frame[led] = (255, 205, 0)
+    return frame
+
+
 STATIC_PRESETS: Dict[str, dict] = {
     "cyberpunk":    {"label": "Cyberpunk 2077 (Pembe / Cyan + Sarı WASD)", "fn": _preset_cyberpunk},
+    "miami":        {"label": "Miami Vice (Neon Pembe → Turkuaz)",         "fn": lambda: generate_gradient(PALETTES["miami"], 25)},
     "vaporwave":    {"label": "Vaporwave (Pembe → Mor → Turkuaz)",         "fn": lambda: generate_gradient(PALETTES["vaporwave"], 0)},
     "sunset":       {"label": "Gün Batımı (Turuncu → Pembe → Mor)",        "fn": lambda: generate_gradient(PALETTES["sunset"], 35)},
     "aurora":       {"label": "Kuzey Işıkları (Yeşil → Mavi → Mor)",       "fn": lambda: generate_gradient(PALETTES["aurora"], 15)},
+    "galaxy":       {"label": "Galaksi Bulutsusu (Derin Uzay → Magenta)",  "fn": lambda: generate_radial(PALETTES["galaxy"], 0.48, 0.5)},
+    "dracula":      {"label": "Dracula (Mor → Pembe → Yeşil → Cyan)",      "fn": lambda: generate_gradient(PALETTES["dracula"], 15)},
+    "catppuccin":   {"label": "Catppuccin Mocha (Yumuşak Pastel)",         "fn": lambda: generate_gradient(PALETTES["catppuccin"], 0)},
+    "nord":         {"label": "Nordic Frost (Kutup Mavisi & Buz)",         "fn": lambda: generate_gradient(PALETTES["nord"], 20)},
+    "gruvbox":      {"label": "Gruvbox Retro (Sıcak Terminal Tonları)",    "fn": lambda: generate_gradient(PALETTES["gruvbox"], 0)},
+    "amber-retro":  {"label": "Sıcak Kehribar (Gece Kodlama / Göz Dostu)", "fn": lambda: generate_gradient(PALETTES["amber-retro"], 90)},
+    "blood-moon":   {"label": "Kanlı Ay (Kızıl Tutulma + Parlak WASD)",    "fn": _preset_blood_moon},
+    "emerald-gold": {"label": "Zümrüt & Altın (Lüks Yeşil + Altın WASD)",  "fn": _preset_emerald_gold},
     "ice-fire":     {"label": "Buz & Ateş (Sol Ateş / Sağ Buz)",           "fn": _preset_ice_fire},
     "gamer-fps":    {"label": "FPS Oyuncu (Cyan WASD + Kırmızı Aksiyon)",  "fn": _preset_gamer_fps},
     "gamer-moba":   {"label": "MOBA Oyuncu (Altın QWER + Yeşil DF)",       "fn": _preset_gamer_moba},
@@ -233,6 +266,7 @@ STATIC_PRESETS: Dict[str, dict] = {
     "lava":         {"label": "Lav & Kor (Kırmızı → Turuncu → Altın)",     "fn": lambda: generate_gradient(PALETTES["fire"], 90)},
     "ocean":        {"label": "Derin Okyanus (Lacivert → Turkuaz)",        "fn": lambda: generate_gradient(PALETTES["ocean"], 20)},
     "toxic":        {"label": "Toksik Neon (Asit Yeşil ↔ Mor)",            "fn": lambda: generate_gradient(PALETTES["toxic"], 30)},
+    "cyber-lime":   {"label": "Hyper Lime (Asit Yeşil → Mint)",            "fn": lambda: generate_gradient(PALETTES["cyber-lime"], 20)},
     "arctic-mint":  {"label": "Arktik Nane (Mint → Buz Mavisi)",           "fn": _preset_arctic_mint},
     "pastel":       {"label": "Pastel Gökkuşağı",                          "fn": lambda: generate_gradient(PALETTES["pastel"], 0)},
     "sakura":       {"label": "Sakura (Pembe & Beyaz)",                    "fn": lambda: generate_radial(PALETTES["sakura"], 0.5, 0.5)},
@@ -255,6 +289,11 @@ ANIMATIONS: Dict[str, dict] = {
     "matrix-rain":    {"label": "Matrix Dijital Yağmur (Matrix Rain)"},
     "twinkle":        {"label": "Yıldız Parıltısı (Palette Twinkle)"},
     "dual-clash":     {"label": "Çift Renk Çarpışması (Dual Clash)"},
+    "knight-rider":   {"label": "Kara Şimşek Tarama (KITT Scanner)"},
+    "lightning":      {"label": "Fırtına & Şimşek (Electric Storm)"},
+    "lava-lamp":      {"label": "Lav Lambası (Metaballs)"},
+    "heartbeat-ring": {"label": "Kalp Atışı Halkası (Pulse Ring)"},
+    "aurora-curtain": {"label": "Kuzey Işıkları Perdesi (Aurora Veil)"},
 }
 
 
@@ -277,6 +316,10 @@ class AnimationEngine:
         self._twinkle_phase = {k.led: self._rng.uniform(0, math.tau) for k in KEYS}
         self._twinkle_rate = {k.led: self._rng.uniform(0.7, 2.2) for k in KEYS}
         self._twinkle_color = {k.led: self._rng.random() for k in KEYS}
+        self._bolt_next_t: float = 0.0
+        self._bolt_t0: float = -10.0
+        self._bolt_leds: set = set()
+        self._bolt_col: RGB = (220, 240, 255)
         self._last_t: float = 0.0
 
     def render(self, t: float) -> Dict[int, RGB]:
@@ -392,6 +435,106 @@ class AnimationEngine:
                 if spark > 0:
                     col = lerp_rgb(col, (255, 255, 255), spark * 0.75)
                 frame[k.led] = col
+
+        elif eff == "knight-rider":
+            # Smooth sweeping scanner bar with hot white core and trailing glow
+            pos = 0.5 + 0.48 * math.sin(ts * 2.4)
+            vel = math.cos(ts * 2.4)
+            col_main = sample_palette(pal, (ts * 0.12) % 1.0, cyclic=True)
+            col_bg = (int(col_main[0] * 0.08), int(col_main[1] * 0.08), int(col_main[2] * 0.08))
+            for k in KEYS:
+                x, _ = KEY_NORM_POS[k.led]
+                diff = x - pos
+                # Asymmetric tail behind the moving head
+                behind = (diff < 0.0) if vel >= 0.0 else (diff > 0.0)
+                width = 0.22 if behind else 0.075
+                glow = math.exp(-((diff / width) ** 2))
+                c = lerp_rgb(col_bg, col_main, glow)
+                if glow > 0.72:
+                    c = lerp_rgb(c, (255, 255, 255), (glow - 0.72) / 0.28 * 0.55)
+                frame[k.led] = c
+
+        elif eff == "lightning":
+            # Moody dark storm deck punctuated by jagged branching lightning strikes
+            if t >= self._bolt_next_t:
+                self._bolt_t0 = t
+                self._bolt_next_t = t + self._rng.uniform(0.45, 1.55) / max(0.3, self.speed)
+                self._bolt_col = sample_palette(pal, self._rng.random(), cyclic=True)
+                # Build a jagged top-to-bottom column path across the 6 rows
+                col_c = self._rng.randint(1, 15)
+                bolt = set()
+                for row_i in range(6):
+                    for k in KEYS:
+                        if k.row == row_i and abs(k.col - col_c) <= 1:
+                            bolt.add(k.led)
+                    col_c = max(0, min(16, col_c + self._rng.choice([-1, 0, 1])))
+                self._bolt_leds = bolt
+
+            bolt_age = max(0.0, t - self._bolt_t0)
+            # Double-flicker electric flash envelope
+            flash = math.exp(-bolt_age * 11.0 * self.speed) * (0.65 + 0.35 * abs(math.sin(bolt_age * 42.0)))
+            ambient_flash = flash * 0.28
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                cloud = 0.10 + 0.08 * math.sin(x * 4.5 + ts * 0.9 + y * 2.5)
+                base_c = sample_palette(pal, (x * 0.6 + ts * 0.06) % 1.0, cyclic=True)
+                c = (
+                    int(base_c[0] * (cloud + ambient_flash)),
+                    int(base_c[1] * (cloud + ambient_flash)),
+                    int(base_c[2] * (cloud + ambient_flash)),
+                )
+                if k.led in self._bolt_leds and flash > 0.04:
+                    core = lerp_rgb(self._bolt_col, (255, 255, 255), min(1.0, flash * 1.15))
+                    c = lerp_rgb(c, core, min(1.0, flash * 1.35))
+                frame[k.led] = c
+
+        elif eff == "lava-lamp":
+            # 3 organic drifting 2D metaballs merging and splitting across the deck
+            blobs = [
+                (0.5 + 0.36 * math.sin(ts * 0.72), 0.5 + 0.34 * math.cos(ts * 0.95), 0.0),
+                (0.5 + 0.38 * math.cos(ts * 0.58 + 2.1), 0.5 + 0.30 * math.sin(ts * 0.83 + 1.0), 0.45),
+                (0.5 + 0.32 * math.sin(ts * 0.91 + 4.0), 0.5 + 0.36 * math.cos(ts * 0.64 + 2.7), 0.82),
+            ]
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                field = 0.0
+                weighted_u = 0.0
+                for bx, by, bu in blobs:
+                    d2 = (x - bx) ** 2 + ((y - by) * 0.45) ** 2 + 0.018
+                    contrib = 0.032 / d2
+                    field += contrib
+                    weighted_u += contrib * bu
+                u = (weighted_u / max(field, 1e-5) + ts * 0.06) % 1.0
+                intensity = max(0.08, min(1.0, (field - 0.32) * 0.88))
+                col = sample_palette(pal, u, cyclic=True)
+                frame[k.led] = (int(col[0] * intensity), int(col[1] * intensity), int(col[2] * intensity))
+
+        elif eff == "heartbeat-ring":
+            # Lub-dub double pulse radial shockwave expanding from keyboard center
+            cycle = (ts * 0.75) % 1.0
+            c_col = sample_palette(pal, (ts * 0.14) % 1.0, cyclic=True)
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                dist = math.hypot(x - 0.48, (y - 0.52) * 0.42)
+                # Primary beat at 0.0 and secondary echo beat at 0.22
+                r1 = cycle * 0.95
+                r2 = max(0.0, (cycle - 0.22)) * 0.95
+                w1 = math.exp(-((dist - r1) / 0.11) ** 2) * max(0.0, 1.0 - cycle * 1.1)
+                w2 = (math.exp(-((dist - r2) / 0.09) ** 2) * max(0.0, 1.0 - (cycle - 0.22) * 1.25)) if cycle > 0.22 else 0.0
+                glow = min(1.0, 0.10 + w1 + w2 * 0.8)
+                col = sample_palette(pal, (dist * 0.9 + ts * 0.14) % 1.0, cyclic=True)
+                frame[k.led] = (int(col[0] * glow), int(col[1] * glow), int(col[2] * glow))
+
+        elif eff == "aurora-curtain":
+            # Hypnotic swaying vertical northern-lights curtains
+            for k in KEYS:
+                x, y = KEY_NORM_POS[k.led]
+                sway = math.sin(x * 7.5 + ts * 0.85) * 0.5 + math.sin(x * 13.0 - ts * 1.15) * 0.5
+                curtain = 0.5 + 0.5 * math.sin(x * 5.2 + sway * 1.4 - ts * 0.55)
+                vertical = 0.45 + 0.55 * (1.0 - abs(y - (0.45 + 0.2 * sway)))
+                glow = max(0.14, min(1.0, (curtain ** 1.35) * vertical))
+                col = sample_palette(pal, (x * 0.65 + y * 0.25 + ts * 0.08) % 1.0, cyclic=True)
+                frame[k.led] = (int(col[0] * glow), int(col[1] * glow), int(col[2] * glow))
 
         else:
             for k in KEYS:

@@ -1326,8 +1326,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(112)
-        pal_scroll.setMaximumHeight(124)
+        pal_scroll.setMinimumHeight(92)
+        pal_scroll.setMaximumHeight(112)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
@@ -1417,8 +1417,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(112)
-        pal_scroll.setMaximumHeight(124)
+        pal_scroll.setMinimumHeight(92)
+        pal_scroll.setMaximumHeight(112)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
@@ -1536,8 +1536,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
-        pal_scroll.setMinimumHeight(112)
-        pal_scroll.setMaximumHeight(124)
+        pal_scroll.setMinimumHeight(92)
+        pal_scroll.setMaximumHeight(112)
         pal_host = QWidget()
         pal_host.setStyleSheet("background: transparent;")
         pal_grid = QGridLayout(pal_host)
