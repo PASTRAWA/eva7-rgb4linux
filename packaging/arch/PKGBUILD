@@ -1,0 +1,69 @@
+# Maintainer: PASTRAWA <m.eren2009@outlook.com>
+pkgname=eva7-rgb-git
+pkgver=r1.0
+pkgrel=1
+pkgdesc="Native Linux RGB driver, Material Design 3 GUI, reactive typing, PipeWire audio EQ & Wayland Ambilight for GamePower EVA 7"
+arch=('any')
+url="https://github.com/PASTRAWA/eva7-rgb4linux"
+license=('MIT')
+depends=('python')
+makedepends=('git')
+optdepends=(
+    'pyside6: Material Design 3 + Material You Qt 6 GUI (recommended)'
+    'python-gobject: Wayland ScreenCast portal (Ambilight) & GTK 3 fallback GUI'
+    'gtk3: GTK 3 fallback GUI when PySide6 is not installed'
+    'python-numpy: Accelerated FFT for PipeWire music visualizer'
+    'pipewire-pulse: System audio & microphone capture via parec for music visualizer'
+    'gstreamer: Wayland PipeWire ScreenCast capture for Screen Ambilight'
+    'gst-plugins-base: videoscale & videoconvert for Screen Ambilight'
+    'gst-plugin-pipewire: pipewiresrc for Wayland Screen Ambilight'
+)
+provides=('eva7-rgb')
+conflicts=('eva7-rgb')
+install=eva7-rgb.install
+source=("${pkgname}::git+https://github.com/PASTRAWA/eva7-rgb4linux.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "${srcdir}/${pkgname}"
+    printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+package() {
+    cd "${srcdir}/${pkgname}"
+
+    # Python package under /usr/lib/eva7-rgb
+    install -d "${pkgdir}/usr/lib/eva7-rgb"
+    cp -r eva7_rgb "${pkgdir}/usr/lib/eva7-rgb/"
+
+    # Wrapper executable /usr/bin/eva7-rgb
+    install -d "${pkgdir}/usr/bin"
+    cat > "${pkgdir}/usr/bin/eva7-rgb" <<'EOF'
+#!/usr/bin/env python3
+import sys
+sys.path.insert(0, "/usr/lib/eva7-rgb")
+from eva7_rgb.cli import main
+if __name__ == "__main__":
+    raise SystemExit(main())
+EOF
+    chmod 755 "${pkgdir}/usr/bin/eva7-rgb"
+
+    # udev rules (priority 70 runs before 73-seat-late.rules for uaccess)
+    install -Dm644 udev/70-gamepower-eva7.rules \
+        "${pkgdir}/usr/lib/udev/rules.d/70-gamepower-eva7.rules"
+
+    # systemd --user service unit pointing to /usr/bin/eva7-rgb
+    install -d "${pkgdir}/usr/lib/systemd/user"
+    sed 's|%h/.local/bin/eva7-rgb|/usr/bin/eva7-rgb|g' systemd/eva7-rgb.service \
+        > "${pkgdir}/usr/lib/systemd/user/eva7-rgb.service"
+    chmod 644 "${pkgdir}/usr/lib/systemd/user/eva7-rgb.service"
+
+    # Desktop launcher
+    install -Dm644 packaging/arch/eva7-rgb.desktop \
+        "${pkgdir}/usr/share/applications/eva7-rgb.desktop"
+
+    # Documentation & License
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+    install -Dm644 PROTOCOL.md "${pkgdir}/usr/share/doc/${pkgname}/PROTOCOL.md"
+}

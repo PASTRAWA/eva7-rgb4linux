@@ -65,6 +65,8 @@ def resolve_executable() -> str:
     local_bin = os.path.expanduser("~/.local/bin/eva7-rgb")
     if os.path.exists(local_bin):
         return local_bin
+    if os.path.exists("/usr/bin/eva7-rgb"):
+        return "/usr/bin/eva7-rgb"
     repo_bin = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "eva7-rgb"))
     return repo_bin
 

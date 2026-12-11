@@ -1,0 +1,15 @@
+post_install() {
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --action=add --subsystem-match=hidraw >/dev/null 2>&1 || true
+    echo "==> GamePower EVA 7 udev rules installed. Replug USB once if permissions aren't active yet."
+    echo "==> Launch GUI: eva7-rgb gui  |  Check status: eva7-rgb status"
+}
+
+post_upgrade() {
+    post_install
+}
+
+post_remove() {
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --action=add --subsystem-match=hidraw >/dev/null 2>&1 || true
+}

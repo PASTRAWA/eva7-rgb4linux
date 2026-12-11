@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GamePower EVA 7 RGB Studio
+Comment=Native Linux RGB controller, Material 3 GUI, PipeWire EQ & Ambilight for GamePower EVA 7
+Exec=eva7-rgb gui
+Icon=input-keyboard
+Terminal=false
+Categories=Utility;Settings;HardwareSettings;
+Keywords=keyboard;rgb;gamepower;eva7;ambilight;pipewire;

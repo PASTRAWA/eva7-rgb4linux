@@ -1,0 +1,24 @@
+pkgbase = eva7-rgb-git
+	pkgdesc = Native Linux RGB driver, Material Design 3 GUI, reactive typing, PipeWire audio EQ & Wayland Ambilight for GamePower EVA 7
+	pkgver = r1.0
+	pkgrel = 1
+	url = https://github.com/PASTRAWA/eva7-rgb4linux
+	install = eva7-rgb.install
+	arch = any
+	license = MIT
+	makedepends = git
+	depends = python
+	optdepends = pyside6: Material Design 3 + Material You Qt 6 GUI (recommended)
+	optdepends = python-gobject: Wayland ScreenCast portal (Ambilight) & GTK 3 fallback GUI
+	optdepends = gtk3: GTK 3 fallback GUI when PySide6 is not installed
+	optdepends = python-numpy: Accelerated FFT for PipeWire music visualizer
+	optdepends = pipewire-pulse: System audio & microphone capture via parec for music visualizer
+	optdepends = gstreamer: Wayland PipeWire ScreenCast capture for Screen Ambilight
+	optdepends = gst-plugins-base: videoscale & videoconvert for Screen Ambilight
+	optdepends = gst-plugin-pipewire: pipewiresrc for Wayland Screen Ambilight
+	provides = eva7-rgb
+	conflicts = eva7-rgb
+	source = eva7-rgb-git::git+https://github.com/PASTRAWA/eva7-rgb4linux.git
+	sha256sums = SKIP
+
+pkgname = eva7-rgb-git
