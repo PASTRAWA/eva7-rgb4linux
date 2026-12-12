@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QRadialGradient,
 )
@@ -544,11 +545,46 @@ class SculptedKeyboardWidget(QWidget):
         self._dragging = False
         self._hovered_led: Optional[int] = None
         self._legend_family = _pick_keycap_font_family()
+        self._fonts: Dict[Tuple[float, bool], QFont] = {}
+        for sz in (8.6, 7.6, 7.4, 6.8, 6.2, 5.6):
+            f = QFont(self._legend_family)
+            f.setWeight(QFont.Weight.Bold)
+            f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+            f.setPointSizeF(sz)
+            self._fonts[(sz, True)] = f
+        f_sub = QFont(self._legend_family)
+        f_sub.setWeight(QFont.Weight.Medium)
+        f_sub.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+        f_sub.setPointSizeF(5.8)
+        self._fonts[(5.8, False)] = f_sub
+
+        # Precompute per-key geometries once so paintEvent allocates zero geometry objects
+        self._key_geoms = []
+        for k in KEYS:
+            vr = self._visual_rect(k)
+            is_iso = (k.led == 70)
+            soft_r = vr.adjusted(-2.8, -3.2, 2.8, 3.0)
+            core_r = vr.adjusted(-1.3, -1.7, 1.3, 1.5)
+            soft_poly = self._iso_enter_poly(soft_r) if is_iso else None
+            core_poly = self._iso_enter_poly(core_r) if is_iso else None
+            face_rect = QRectF(vr.left() + 2.6, vr.top() + 1.8, vr.width() - 5.2, vr.height() - 6.4)
+            self._key_geoms.append((k, vr, soft_r, core_r, soft_poly, core_poly, face_rect, is_iso))
+
+        self._clip_path = QPainterPath()
+        self._clip_path.addRect(QRectF(3.0, 3.0, self.CANVAS_W - 6.0, self.CANVAS_H - 20.5))
+
+        # HiDPI-aware cached static layers (rebuilt only on resize / DPR change)
+        self._cache_key: Tuple[int, int, float] = (0, 0, 0.0)
+        self._chassis_pixmap: Optional[QPixmap] = None
+        self._keycaps_pixmap: Optional[QPixmap] = None
+
         self.setMinimumHeight(250)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
 
     def set_frame(self, colors: Dict[int, RGB]) -> None:
+        if colors == self.key_colors:
+            return
         self.key_colors = dict(colors)
         self.update()
 
@@ -772,46 +808,24 @@ class SculptedKeyboardWidget(QWidget):
             self._draw_vector_glyph(p, primary, face_rect, core_col)
             return
 
-        prim_font = QFont(self._legend_family)
-        prim_font.setWeight(QFont.Weight.Bold)
-        prim_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-
         if k.led == 70:
             # ISO Enter label in top wing
-            prim_font.setPointSizeF(6.8)
-            p.setFont(prim_font)
+            p.setFont(self._fonts[(6.8, True)])
             p.setPen(core_col)
             top_wing = QRectF(face_rect.left(), face_rect.top() + 2.0, face_rect.width(), 20.0)
             p.drawText(top_wing, Qt.AlignmentFlag.AlignCenter, primary)
             return
 
-        if len(primary) == 1:
-            prim_font.setPointSizeF(8.6)
-        elif len(primary) == 2:
-            prim_font.setPointSizeF(7.6)
-        elif len(primary) == 3:
-            prim_font.setPointSizeF(6.8)
-        elif len(primary) == 4:
-            prim_font.setPointSizeF(6.2)
-        else:
-            prim_font.setPointSizeF(5.6)
-
-        p.setFont(prim_font)
-        p.setPen(core_col)
-
         if secondary:
             # Dual legend (numbers/symbols): sharp primary top-left, crisp secondary bottom-left
-            prim_font.setPointSizeF(7.4)
-            p.setFont(prim_font)
+            p.setFont(self._fonts[(7.4, True)])
+            p.setPen(core_col)
             p.drawText(
                 QRectF(face_rect.left() + 2.5, face_rect.top() + 0.5, face_rect.width() - 4.0, 12.0),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 primary,
             )
-            sub_font = QFont(self._legend_family)
-            sub_font.setWeight(QFont.Weight.Medium)
-            sub_font.setPointSizeF(5.8)
-            p.setFont(sub_font)
+            p.setFont(self._fonts[(5.8, False)])
             p.setPen(sub_col)
             p.drawText(
                 QRectF(face_rect.left() + 2.5, face_rect.bottom() - 10.0, face_rect.width() - 4.0, 9.5),
@@ -819,8 +833,11 @@ class SculptedKeyboardWidget(QWidget):
                 secondary,
             )
         else:
-            # Single clean legend: upper-left for letters/left-mods, crisp centered for F-row/nav/right-mods
-            is_left_aligned = (len(primary) == 1) or k.led in (0, 37, 58, 75, 94, 96)
+            plen = len(primary)
+            sz = 8.6 if plen == 1 else (7.6 if plen == 2 else (6.8 if plen == 3 else (6.2 if plen == 4 else 5.6)))
+            p.setFont(self._fonts[(sz, True)])
+            p.setPen(core_col)
+            is_left_aligned = (plen == 1) or k.led in (0, 37, 58, 75, 94, 96)
             if is_left_aligned:
                 p.drawText(
                     QRectF(face_rect.left() + 3.0, face_rect.top() + 1.2, face_rect.width() - 4.5, 13.5),
@@ -888,95 +905,128 @@ class SculptedKeyboardWidget(QWidget):
         p.drawRect(face)
         return face
 
+    def _ensure_static_caches(self) -> None:
+        w, h = self.width(), self.height()
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        key = (w, h, dpr)
+        if key == self._cache_key and self._chassis_pixmap is not None and self._keycaps_pixmap is not None:
+            return
+        self._cache_key = key
+        pw, ph = max(1, int(round(w * dpr))), max(1, int(round(h * dpr)))
+        scale, ox, oy = self._transform()
+
+        # 1) Cache brushed gunmetal chassis layer
+        chassis = QPixmap(pw, ph)
+        chassis.setDevicePixelRatio(dpr)
+        chassis.fill(Qt.GlobalColor.transparent)
+        cp = QPainter(chassis)
+        cp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cp.translate(ox, oy)
+        cp.scale(scale, scale)
+        self._draw_chassis(cp)
+        cp.end()
+        self._chassis_pixmap = chassis
+
+        # 2) Cache all 88 opaque 4-facet beveled matte-black keycap bodies onto a transparent overlay
+        keycaps = QPixmap(pw, ph)
+        keycaps.setDevicePixelRatio(dpr)
+        keycaps.fill(Qt.GlobalColor.transparent)
+        kp = QPainter(keycaps)
+        kp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        kp.translate(ox, oy)
+        kp.scale(scale, scale)
+        for k, vr, _sr, _cr, _sp, _cp, _fr, is_iso in self._key_geoms:
+            if is_iso:
+                kp.setPen(Qt.PenStyle.NoPen)
+                kp.setBrush(QColor(5, 6, 9, 225))
+                kp.drawPolygon(self._iso_enter_poly(vr.translated(0.0, 1.4)))
+
+                skirt_grad = QLinearGradient(0, vr.top(), 0, vr.bottom())
+                skirt_grad.setColorAt(0.0, QColor(42, 44, 51))
+                skirt_grad.setColorAt(0.25, QColor(22, 24, 29))
+                skirt_grad.setColorAt(1.0, QColor(12, 13, 17))
+                kp.setBrush(QBrush(skirt_grad))
+                kp.setPen(QPen(QColor(8, 9, 12, 235), 0.7))
+                kp.drawPolygon(self._iso_enter_poly(vr))
+
+                face_grad = QLinearGradient(0, vr.top() + 2.0, 0, vr.bottom() - 4.5)
+                face_grad.setColorAt(0.0, QColor(29, 31, 37))
+                face_grad.setColorAt(0.55, QColor(23, 25, 30))
+                face_grad.setColorAt(1.0, QColor(34, 37, 44))
+                kp.setBrush(QBrush(face_grad))
+                kp.setPen(QPen(QColor(255, 255, 255, 20), 0.55))
+                kp.drawPolygon(self._iso_enter_poly(vr, inset_l=2.6, inset_t=1.8, inset_r=2.6, inset_b=4.6))
+            else:
+                self._draw_sharp_keycap(kp, vr, k.led == 98, 0, 0, 0, False)
+        kp.end()
+        self._keycaps_pixmap = keycaps
+
     def paintEvent(self, _event) -> None:
+        self._ensure_static_caches()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # 1) Blit cached brushed gunmetal aluminum deck (O(1) single pixmap copy!)
+        if self._chassis_pixmap is not None:
+            p.drawPixmap(0, 0, self._chassis_pixmap)
 
         scale, ox, oy = self._transform()
         p.save()
         p.translate(ox, oy)
         p.scale(scale, scale)
 
-        # 1) Machined brushed gunmetal aluminum deck
-        self._draw_chassis(p)
-
         br_scale = self.brightness / 255.0
-        key_data = []
-        for k in KEYS:
-            raw_r, raw_g, raw_b = self.key_colors.get(k.led, (0, 0, 0))
-            r = int(raw_r * br_scale)
-            g = int(raw_g * br_scale)
-            b = int(raw_b * br_scale)
-            vr = self._visual_rect(k)
-            lit = (r + g + b) > 10
-            key_data.append((k, vr, r, g, b, lit))
+        key_colors = self.key_colors
 
-        # 2) PASS 1 — Crisp floating-key switch-housing LED strips peeking under each keycap
-        #    Tight, realistic north/south gap illumination (no bloated neon airbrush clouds!)
+        # 2) PASS 1 — Crisp floating-key switch-housing LED glow behind keycaps
         p.save()
-        clip_path = QPainterPath()
-        clip_path.addRect(QRectF(3.0, 3.0, self.CANVAS_W - 6.0, self.CANVAS_H - 20.5))
-        p.setClipPath(clip_path)
+        p.setClipPath(self._clip_path)
         p.setPen(Qt.PenStyle.NoPen)
-        for k, vr, r, g, b, lit in key_data:
+        lit_cache = []
+        for k, vr, soft_r, core_r, soft_poly, core_poly, face_rect, is_iso in self._key_geoms:
+            raw_r, raw_g, raw_b = key_colors.get(k.led, (0, 0, 0))
+            if br_scale >= 0.999:
+                r, g, b = raw_r, raw_g, raw_b
+            else:
+                r = int(raw_r * br_scale)
+                g = int(raw_g * br_scale)
+                b = int(raw_b * br_scale)
+            lit = (r + g + b) > 10
+            lit_cache.append((k, vr, face_rect, is_iso, r, g, b, lit))
             if not lit:
                 continue
-            # Tight soft spill on aluminum deck directly beneath the switch
-            soft_r = vr.adjusted(-2.8, -3.2, 2.8, 3.0)
             p.setBrush(QColor(r, g, b, 58))
-            if k.led == 70:
-                p.drawPolygon(self._iso_enter_poly(soft_r))
+            if is_iso:
+                p.drawPolygon(soft_poly)
             else:
                 p.drawRect(soft_r)
-
-            # Crisp bright north/south switch-gap LED glow directly around keycap base
-            core_r = vr.adjusted(-1.3, -1.7, 1.3, 1.5)
             p.setBrush(QColor(r, g, b, 175))
-            if k.led == 70:
-                p.drawPolygon(self._iso_enter_poly(core_r))
+            if is_iso:
+                p.drawPolygon(core_poly)
             else:
                 p.drawRect(core_r)
         p.restore()
+        p.restore()
 
-        # 3) PASS 2 — Sharp-cornered opaque 3D mechanical keycaps on top
-        for k, vr, r, g, b, lit in key_data:
-            is_iso_enter = (k.led == 70)
-            is_space = (k.led == 98)
+        # 3) PASS 2 — Blit all 88 opaque 4-facet beveled keycaps on top in ONE single blit!
+        if self._keycaps_pixmap is not None:
+            p.drawPixmap(0, 0, self._keycaps_pixmap)
 
-            if is_iso_enter:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(5, 6, 9, 225))
-                p.drawPolygon(self._iso_enter_poly(vr.translated(0.0, 1.4)))
-
-                skirt_grad = QLinearGradient(0, vr.top(), 0, vr.bottom())
-                skirt_grad.setColorAt(0.0, QColor(42, 44, 51))
-                skirt_grad.setColorAt(0.25, QColor(22, 24, 29))
-                skirt_grad.setColorAt(1.0, QColor(12, 13, 17))
-                p.setBrush(QBrush(skirt_grad))
-                p.setPen(QPen(QColor(8, 9, 12, 235), 0.7))
-                p.drawPolygon(self._iso_enter_poly(vr))
-
-                face_grad = QLinearGradient(0, vr.top() + 2.0, 0, vr.bottom() - 4.5)
-                face_grad.setColorAt(0.0, QColor(29, 31, 37))
-                face_grad.setColorAt(0.55, QColor(23, 25, 30))
-                face_grad.setColorAt(1.0, QColor(34, 37, 44))
-                p.setBrush(QBrush(face_grad))
-                p.setPen(QPen(QColor(255, 255, 255, 20), 0.55))
-                p.drawPolygon(self._iso_enter_poly(vr, inset_l=2.6, inset_t=1.8, inset_r=2.6, inset_b=4.6))
-                face_rect = QRectF(vr.left() + 2.6, vr.top() + 1.8, vr.width() - 5.2, vr.height() - 6.4)
-            else:
-                face_rect = self._draw_sharp_keycap(p, vr, is_space, r, g, b, lit)
-
-            if self.paint_enabled and self._hovered_led == k.led:
+        # 4) PASS 3 — Crisp shine-through legends & optional painter hover outline
+        p.save()
+        p.translate(ox, oy)
+        p.scale(scale, scale)
+        paint_on = self.paint_enabled
+        hov = self._hovered_led
+        for k, vr, face_rect, is_iso, r, g, b, lit in lit_cache:
+            if paint_on and hov == k.led:
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(255, 255, 255, 230), 1.4))
-                if is_iso_enter:
+                if is_iso:
                     p.drawPolygon(self._iso_enter_poly(vr))
                 else:
                     p.drawRect(vr)
-
             self._draw_keycap_legends(p, k, face_rect, r, g, b, lit)
-
         p.restore()
 
 
@@ -1914,6 +1964,8 @@ class Eva7MaterialWindow(QMainWindow):
         if self._active_kind not in ("anim", "reactive", "audio", "ambilight") or self._anim_stop.is_set():
             return
         self.current_frame = frame
+        if self.isMinimized() or not self.isVisible():
+            return
         self.canvas.set_frame(frame)
 
     # --- Device connection ---

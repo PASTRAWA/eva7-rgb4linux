@@ -228,7 +228,8 @@ class _KeyEvent:
     sparks: List[Tuple[int, float, float]] = field(default_factory=list)
 
 
-# Precompute nearest neighbors for spark bursts
+# Precompute nearest neighbors for spark bursts & static black idle frame
+_BLACK_FRAME: Dict[int, RGB] = {k.led: (0, 0, 0) for k in KEYS}
 _KEY_NEIGHBORS: Dict[int, List[int]] = {}
 for _k in KEYS:
     _x0, _y0 = KEY_NORM_POS[_k.led]
@@ -329,21 +330,35 @@ class ReactiveEngine:
                 if mode == "heatmap":
                     self._heat[led] = min(1.0, self._heat.get(led, 0.0) + dt * 0.45)
 
-            # Prune expired wave events
+            # Prune expired wave events & fully decayed fade trails
             max_age = 2.4 / spd
             self._events = [ev for ev in self._events if (t - ev.t0) <= max_age]
             events = list(self._events)
+            if self._key_decay:
+                fade_max = 2.6 / spd
+                self._key_decay = {
+                    led: v for led, v in self._key_decay.items()
+                    if led in held or (t - v[0]) <= fade_max
+                }
             key_decay = dict(self._key_decay)
 
             if mode == "heatmap":
                 cool = math.exp(-dt * 0.14 * spd)
+                any_heat = False
                 for led in self._heat:
-                    self._heat[led] *= cool
-                    if self._heat[led] < 0.004:
+                    val = self._heat[led] * cool
+                    if val < 0.004:
                         self._heat[led] = 0.0
-                heat_snap = dict(self._heat)
+                    else:
+                        self._heat[led] = val
+                        any_heat = True
+                heat_snap = dict(self._heat) if any_heat else {}
             else:
                 heat_snap = {}
+
+        # Zero-cost idle fast path when nothing is lit and background glow is off
+        if bg <= 0.005 and not events and not key_decay and not heat_snap and not held:
+            return dict(_BLACK_FRAME)
 
         # Optional low-glow ambient palette backdrop so keys remain readable in the dark
         acc: Dict[int, List[float]] = {}

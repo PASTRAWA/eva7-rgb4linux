@@ -560,6 +560,48 @@ class ScreenAmbilightCapture:
         self.stop()
 
 
+def _precompute_bilinear_weights(mode: str) -> List[Tuple[int, int, int, int, int, float, float, float, float]]:
+    """Precompute bilinear sample indices & weights for all 88 keys once at startup."""
+    table: List[Tuple[int, int, int, int, int, float, float, float, float]] = []
+    for k in KEYS:
+        nx, ny = KEY_NORM_POS[k.led]
+        if mode == "bottom-edge":
+            u, v = nx, 0.55 + ny * 0.45
+        elif mode == "edge-glow":
+            dx = nx - 0.5
+            dy = ny - 0.5
+            scale = max(abs(dx), abs(dy), 1e-4)
+            u = 0.5 + (dx / scale) * 0.46
+            v = 0.5 + (dy / scale) * 0.46
+        else:
+            u, v = nx, ny
+        fx = max(0.0, min(float(GRID_W - 1), u * (GRID_W - 1)))
+        fy = max(0.0, min(float(GRID_H - 1), v * (GRID_H - 1)))
+        x0 = int(fx)
+        y0 = int(fy)
+        x1 = min(GRID_W - 1, x0 + 1)
+        y1 = min(GRID_H - 1, y0 + 1)
+        tx = fx - x0
+        ty = fy - y0
+        table.append((
+            k.led,
+            (y0 * GRID_W + x0) * 3,
+            (y0 * GRID_W + x1) * 3,
+            (y1 * GRID_W + x0) * 3,
+            (y1 * GRID_W + x1) * 3,
+            (1.0 - tx) * (1.0 - ty),
+            tx * (1.0 - ty),
+            (1.0 - tx) * ty,
+            tx * ty,
+        ))
+    return table
+
+
+_BILINEAR_TABLES = {
+    m: _precompute_bilinear_weights(m) for m in ("full-screen", "bottom-edge", "edge-glow")
+}
+
+
 class AmbilightEngine:
     """Maps a 24x12 RGB24 screen grid smoothly onto the 88 EVA 7 keys."""
 
@@ -575,6 +617,10 @@ class AmbilightEngine:
         self.smoothing = max(0.0, min(0.92, float(smoothing)))
         self.min_glow = max(0.0, min(0.25, float(min_glow)))
         self._prev: Dict[int, Tuple[float, float, float]] = {k.led: (0.0, 0.0, 0.0) for k in KEYS}
+        self._last_grid: Optional[bytes] = None
+        self._last_cfg: Tuple[str, float, float] = ("", 0.0, 0.0)
+        self._last_frame: Dict[int, RGB] = {k.led: (0, 0, 0) for k in KEYS}
+        self._converged: bool = False
 
     def _extract_dominant(self, grid: bytes) -> Tuple[float, float, float]:
         """Find the richest vibrant screen color (weighting saturation & brightness over flat greys)."""
@@ -599,51 +645,69 @@ class AmbilightEngine:
 
     def render(self, grid: bytes, has_frame: bool = True) -> Dict[int, RGB]:
         if not has_frame or len(grid) < FRAME_BYTES:
-            return {k.led: (int(self._prev[k.led][0]), int(self._prev[k.led][1]), int(self._prev[k.led][2])) for k in KEYS}
+            return dict(self._last_frame)
 
         mode = self.mode
         sat = self.saturation
-        alpha = 1.0 - self.smoothing  # higher smoothing -> smaller alpha
+        cfg_key = (mode, sat, self.smoothing)
+        # Fast path: identical static screen & temporal smoothing already converged -> 0% work!
+        if self._converged and cfg_key == self._last_cfg and grid == self._last_grid:
+            return dict(self._last_frame)
+
+        alpha = 1.0 - self.smoothing
         floor_v = self.min_glow * 255.0
-
-        dom_rgb = self._extract_dominant(grid) if mode == "dominant" else (0.0, 0.0, 0.0)
         frame: Dict[int, RGB] = {}
+        max_delta = 0.0
 
-        for k in KEYS:
-            nx, ny = KEY_NORM_POS[k.led]
-            if mode == "full-screen":
-                r, g, b = _sample_grid_bilinear(grid, GRID_W, GRID_H, nx, ny)
-            elif mode == "bottom-edge":
-                # Map keyboard height to lower 45% of screen (v in 0.55 .. 1.0)
-                v = 0.55 + ny * 0.45
-                r, g, b = _sample_grid_bilinear(grid, GRID_W, GRID_H, nx, v)
-            elif mode == "edge-glow":
-                # Project each key radially onto the outer screen border
-                dx = nx - 0.5
-                dy = ny - 0.5
-                scale = max(abs(dx), abs(dy), 1e-4)
-                ex = 0.5 + (dx / scale) * 0.46
-                ey = 0.5 + (dy / scale) * 0.46
-                r, g, b = _sample_grid_bilinear(grid, GRID_W, GRID_H, ex, ey)
-            else:
-                # dominant
-                r, g, b = dom_rgb
-
-            br, bg, bb = _boost_color(r, g, b, saturation=sat)
+        if mode == "dominant":
+            dr, dg, db = self._extract_dominant(grid)
+            br, bg, bb = _boost_color(dr, dg, db, saturation=sat)
             if floor_v > 0.0 and max(br, bg, bb) < floor_v:
                 br = max(br, int(floor_v * 0.55))
                 bg = max(bg, int(floor_v * 0.65))
                 bb = max(bb, int(floor_v * 0.90))
+            for k in KEYS:
+                led = k.led
+                pr, pg, pb = self._prev[led]
+                nr = pr + (br - pr) * alpha
+                ng = pg + (bg - pg) * alpha
+                nb = pb + (bb - pb) * alpha
+                d = abs(nr - pr) + abs(ng - pg) + abs(nb - pb)
+                if d > max_delta:
+                    max_delta = d
+                self._prev[led] = (nr, ng, nb)
+                frame[led] = (
+                    max(0, min(255, int(round(nr)))),
+                    max(0, min(255, int(round(ng)))),
+                    max(0, min(255, int(round(nb)))),
+                )
+        else:
+            table = _BILINEAR_TABLES.get(mode, _BILINEAR_TABLES["full-screen"])
+            for led, i00, i10, i01, i11, w00, w10, w01, w11 in table:
+                r = grid[i00] * w00 + grid[i10] * w10 + grid[i01] * w01 + grid[i11] * w11
+                g = grid[i00 + 1] * w00 + grid[i10 + 1] * w10 + grid[i01 + 1] * w01 + grid[i11 + 1] * w11
+                b = grid[i00 + 2] * w00 + grid[i10 + 2] * w10 + grid[i01 + 2] * w01 + grid[i11 + 2] * w11
+                br, bg, bb = _boost_color(r, g, b, saturation=sat)
+                if floor_v > 0.0 and max(br, bg, bb) < floor_v:
+                    br = max(br, int(floor_v * 0.55))
+                    bg = max(bg, int(floor_v * 0.65))
+                    bb = max(bb, int(floor_v * 0.90))
+                pr, pg, pb = self._prev[led]
+                nr = pr + (br - pr) * alpha
+                ng = pg + (bg - pg) * alpha
+                nb = pb + (bb - pb) * alpha
+                d = abs(nr - pr) + abs(ng - pg) + abs(nb - pb)
+                if d > max_delta:
+                    max_delta = d
+                self._prev[led] = (nr, ng, nb)
+                frame[led] = (
+                    max(0, min(255, int(round(nr)))),
+                    max(0, min(255, int(round(ng)))),
+                    max(0, min(255, int(round(nb)))),
+                )
 
-            pr, pg, pb = self._prev[k.led]
-            nr = pr + (br - pr) * alpha
-            ng = pg + (bg - pg) * alpha
-            nb = pb + (bb - pb) * alpha
-            self._prev[k.led] = (nr, ng, nb)
-            frame[k.led] = (
-                max(0, min(255, int(round(nr)))),
-                max(0, min(255, int(round(ng)))),
-                max(0, min(255, int(round(nb)))),
-            )
-
+        self._last_grid = grid
+        self._last_cfg = cfg_key
+        self._last_frame = frame
+        self._converged = (max_delta < 0.6)
         return frame

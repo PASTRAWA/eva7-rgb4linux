@@ -129,6 +129,10 @@ class Eva7Keyboard:
         self._fd_mi03: Optional[int] = None
         self._streaming_active: bool = False
         self._last_stream_ts: float = 0.0
+        # Reusable zero-allocation streaming buffers & dirty-frame cache
+        self._frame_buf = bytearray(600)
+        self._last_sent_buf = bytearray()
+        self._report_buf = bytearray(65)
 
     def open(self) -> None:
         if not self.nodes.mi02:
@@ -167,6 +171,7 @@ class Eva7Keyboard:
                 setattr(self, attr, None)
         self._streaming_active = False
         self._last_stream_ts = 0.0
+        self._last_sent_buf = bytearray()
 
     def __enter__(self) -> "Eva7Keyboard":
         self.open()
@@ -212,6 +217,7 @@ class Eva7Keyboard:
         fd = self._ensure_mi02()
         self._streaming_active = False
         self._last_stream_ts = 0.0
+        self._last_sent_buf = bytearray()
 
         # 0x88: Set lighting mode
         self._write(fd, bytes([0x88, 0x00, _clamp(mode_id, 1, 25)]))
@@ -256,6 +262,7 @@ class Eva7Keyboard:
         fd = self._ensure_mi02()
         self._streaming_active = False
         self._last_stream_ts = 0.0
+        self._last_sent_buf = bytearray()
 
         # Build 600-byte (150 * 4) buffer; 8 packets cover 440 bytes (LEDs 0..109)
         buf = bytearray(600)
@@ -287,32 +294,66 @@ class Eva7Keyboard:
         self._write(fd, bytes([0xF0, 0xF4, 0x01]))
         self._streaming_active = True
         self._last_stream_ts = time.monotonic()
+        self._last_sent_buf = bytearray()
         time.sleep(0.005)
 
     def stream_frame(self, led_colors: Dict[int, RGB], brightness: int = 255) -> None:
-        """Push a full 88-key RGB frame over MI_03 (0xF1) for real-time animations."""
+        """Push a full 88-key RGB frame over MI_03 (0xF1) for real-time animations.
+
+        Skips redundant USB writes when the frame is identical to the previous frame,
+        sending only a lightweight ~1 Hz keepalive so the EVA 7 streaming watchdog stays active.
+        """
         now = time.monotonic()
-        if not self._streaming_active or (now - self._last_stream_ts) > 1.2:
+        need_reenter = not self._streaming_active or (now - self._last_stream_ts) > 1.2
+
+        scale = _clamp(brightness) / 255.0
+        buf = self._frame_buf
+        buf[:] = b"\x00" * 600
+        if scale >= 0.999:
+            for led, (r, g, b) in led_colors.items():
+                if 0 <= led < 150:
+                    off = led * 4
+                    buf[off] = 255 if r > 255 else (0 if r < 0 else int(r))
+                    buf[off + 1] = 255 if g > 255 else (0 if g < 0 else int(g))
+                    buf[off + 2] = 255 if b > 255 else (0 if b < 0 else int(b))
+                    buf[off + 3] = 0xFF
+        else:
+            for led, (r, g, b) in led_colors.items():
+                if 0 <= led < 150:
+                    off = led * 4
+                    ri = int(r * scale)
+                    gi = int(g * scale)
+                    bi = int(b * scale)
+                    buf[off] = 255 if ri > 255 else (0 if ri < 0 else ri)
+                    buf[off + 1] = 255 if gi > 255 else (0 if gi < 0 else gi)
+                    buf[off + 2] = 255 if bi > 255 else (0 if bi < 0 else bi)
+                    buf[off + 3] = 0xFF
+
+        # Dirty-frame skip: if identical to last sent frame and within 0.9s keepalive window, skip USB I/O
+        if not need_reenter and self._last_sent_buf == buf and (now - self._last_stream_ts) < 0.90:
+            return
+
+        if need_reenter:
             self.enter_streaming_mode()
         fd3 = self._ensure_mi03()
 
-        scale = _clamp(brightness) / 255.0
-        buf = bytearray(600)
-        for led, (r, g, b) in led_colors.items():
-            if 0 <= led < 150:
-                off = led * 4
-                buf[off] = _clamp(int(r * scale))
-                buf[off + 1] = _clamp(int(g * scale))
-                buf[off + 2] = _clamp(int(b * scale))
-                buf[off + 3] = 0xFF
-
+        rep = self._report_buf
+        rep[0] = 0x00
+        rep[1] = 0xF1
         for chunk_idx in range(8):
             offset = chunk_idx * 60
-            length = 0x1E if chunk_idx == 7 else 0x3C
-            header = bytes([0xF1, length, offset & 0xFF, (offset >> 8) & 0xFF])
-            payload = header + bytes(buf[offset : offset + 60])
-            time.sleep(0.001)
-            self._write(fd3, payload)
+            rep[2] = 0x1E if chunk_idx == 7 else 0x3C
+            rep[3] = offset & 0xFF
+            rep[4] = (offset >> 8) & 0xFF
+            rep[5:65] = buf[offset : offset + 60]
+            time.sleep(0.0005)
+            try:
+                os.write(fd3, rep)
+            except OSError:
+                time.sleep(0.005)
+                os.write(fd3, rep)
+
+        self._last_sent_buf[:] = buf
         self._last_stream_ts = time.monotonic()
 
     def factory_reset(self) -> None:
@@ -320,4 +361,5 @@ class Eva7Keyboard:
         fd = self._ensure_mi02()
         self._streaming_active = False
         self._last_stream_ts = 0.0
+        self._last_sent_buf = bytearray()
         self._write(fd, bytes([0xFF, 0xFE, 0xAA, 0xFF]))
