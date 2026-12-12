@@ -329,8 +329,8 @@ class Eva7Keyboard:
                     buf[off + 2] = 255 if bi > 255 else (0 if bi < 0 else bi)
                     buf[off + 3] = 0xFF
 
-        # Dirty-frame skip: if identical to last sent frame and within 0.9s keepalive window, skip USB I/O
-        if not need_reenter and self._last_sent_buf == buf and (now - self._last_stream_ts) < 0.90:
+        # Dirty-frame skip: if identical to last sent frame and within 0.45s keepalive window, skip USB I/O
+        if not need_reenter and self._last_sent_buf == buf and (now - self._last_stream_ts) < 0.45:
             return
 
         if need_reenter:
@@ -346,11 +346,12 @@ class Eva7Keyboard:
             rep[3] = offset & 0xFF
             rep[4] = (offset >> 8) & 0xFF
             rep[5:65] = buf[offset : offset + 60]
-            time.sleep(0.0005)
+            # USB Full-Speed HID interrupt endpoint requires >= 1 ms between consecutive 64B chunks
+            time.sleep(0.001)
             try:
                 os.write(fd3, rep)
             except OSError:
-                time.sleep(0.005)
+                time.sleep(0.01)
                 os.write(fd3, rep)
 
         self._last_sent_buf[:] = buf
