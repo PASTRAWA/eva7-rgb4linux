@@ -269,6 +269,26 @@ QPushButton[variant="chip"][selected="true"] {{
     font-weight: 600;
 }}
 
+/* M3 Compact Square Icon Button (e.g. Delete Profile ×) */
+QPushButton[variant="icon"] {{
+    background-color: {p.surface_container_low};
+    color: {p.on_surface_variant};
+    border: 1px solid {p.outline_variant};
+    border-radius: 14px;
+    padding: 0px;
+    font-size: 15px;
+    font-weight: 600;
+}}
+QPushButton[variant="icon"]:hover {{
+    background-color: {p.error_container};
+    color: {p.on_error_container};
+    border-color: {p.on_error_container};
+}}
+QPushButton[variant="icon"]:disabled {{
+    color: {p.outline_variant};
+    background-color: {p.surface_container_low};
+}}
+
 /* M3 Error Tonal Button */
 QPushButton[variant="danger"] {{
     background-color: {p.error_container};
@@ -341,6 +361,55 @@ QCheckBox::indicator {{
 }}
 QCheckBox::indicator:checked {{
     background: {p.primary};
+    border-color: {p.primary};
+}}
+
+/* M3 ComboBox (Profile Selector) */
+QComboBox {{
+    background-color: {p.surface_container_low};
+    color: {p.on_surface};
+    border: 1px solid {p.outline_variant};
+    border-radius: 14px;
+    padding: 4px 12px;
+    min-height: 20px;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QComboBox:hover {{
+    background-color: {p.surface_container_high};
+    border-color: {p.outline};
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 24px;
+    border: none;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {p.surface_container_high};
+    color: {p.on_surface};
+    border: 1px solid {p.outline_variant};
+    border-radius: 10px;
+    selection-background-color: {p.secondary_container};
+    selection-color: {p.on_secondary_container};
+    outline: 0;
+    padding: 4px;
+}}
+
+/* M3 Dialog & LineEdit */
+QDialog {{
+    background-color: {p.surface_container};
+    color: {p.on_surface};
+}}
+QLineEdit {{
+    background-color: {p.surface_container_low};
+    color: {p.on_surface};
+    border: 1px solid {p.outline};
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 13px;
+}}
+QLineEdit:focus {{
     border-color: {p.primary};
 }}
 """

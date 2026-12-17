@@ -2,12 +2,12 @@
 
 # GamePower EVA 7 — Linux RGB Studio (`eva7-rgb4linux`)
 
-**Native Linux RGB driver, Material Design 3 + Material You GUI, real-time animation streamer, passive reactive typing engine, PipeWire FFT music visualizer, and Wayland Screen Ambilight for the GamePower EVA 7 (TR ISO) mechanical keyboard (`USB 1a2c:2002`).**
+**Native Linux RGB driver, Material Design 3 + Material You GUI, real-time animation streamer, passive reactive typing engine, PipeWire FFT music visualizer, Wayland Screen Ambilight, named profiles, and lock-screen LED power management for the GamePower EVA 7 (TR ISO) mechanical keyboard (`USB 1a2c:2002`).**
 
 [![Linux](https://img.shields.io/badge/Platform-Linux-1793D1?logo=linux&logoColor=white)](https://github.com/PASTRAWA/eva7-rgb4linux)
 [![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![GUI: PySide6 Material 3](https://img.shields.io/badge/GUI-PySide6%20%C2%B7%20Material%203-41CD52?logo=qt&logoColor=white)](#screenshots)
-[![Wayland & PipeWire](https://img.shields.io/badge/Wayland-PipeWire%20Ready-F5C2E7)](#features--%C3%B6zellikler)
+[![Wayland & PipeWire](https://img.shields.io/badge/Wayland-PipeWire%20Ready-F5C2E7)](#features)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 <br />
@@ -15,8 +15,6 @@
 <img src="docs/screenshots/hero-presets.png" alt="GamePower EVA 7 Linux RGB Studio — Material Design 3 GUI" width="94%" />
 
 </div>
-
-> **Türkçe özet:** GamePower EVA 7 (Türkçe-Q ISO) klavye için sıfırdan tersine mühendislik ile yazılmış yerel Linux sürücüsü. Wine veya Windows sürücüsü olmadan; **Material Design 3 + yumuşak geçişli Material You arayüz**, **27 hazır kombinasyon & 25 palet**, **15 canlı animasyon**, **6 tuş tepkili efekt**, **PipeWire müzik/ses ekolayzırı**, **Wayland Ekran Ambilight**, **klavye hafızasına kalıcı tuş boyama** ve **systemd arka plan servisi** sunar.
 
 ---
 
@@ -39,26 +37,30 @@
 | 6 Reactive Typing Modes (`ripple`, `fade`, `cross`, `splash`, `spark`, `heatmap`) | Basic | ✅ *(Wayland/X11, zero `input` group)* |
 | PipeWire Real-Time FFT Music & Mic Visualizer (5 Modes) | ❌ | ✅ |
 | Wayland Screen Ambilight (`XDG Portal` + `PipeWire`, 4 Modes) | ❌ | ✅ |
-| Material Design 3 + Smooth Dynamic Material You GUI (PySide6 + GTK3 Fallback) | ❌ | ✅ |
+| Named Profiles & Desktop-Shortcut Profile Cycling (`next` / `prev`) | ❌ | ✅ |
+| Lock-Screen Automatic LED Off (`org.freedesktop.ScreenSaver`) | ❌ | ✅ |
+| Material Design 3 + Smooth Dynamic Material You GUI (`EN / TR`, PySide6 + GTK3) | ❌ | ✅ |
 | Seamless `systemd --user` Hotplug Autostart Daemon | ❌ | ✅ |
 
 ---
 
-## Features / Özellikler
+## Features
 
 - **Zero external Python dependencies for core driver & CLI** — talks directly to Linux `/dev/hidraw*` (`MI_02` + `MI_03`).
-- **Photo-Accurate Turkish-Q ISO Visualizer** — Material Design 3 Dark + smooth 380ms cubic ease-out Material You dynamic theme, sharp 4-facet beveled mechanical keycaps, L-shaped ISO Enter, and responsive fullscreen layout (automatic GTK 3 fallback if PySide6 is absent).
+- **Photo-Accurate ISO Keyboard Visualizer** — Material Design 3 Dark + smooth 380ms cubic ease-out Material You dynamic theme, HiDPI cached 4-facet beveled mechanical keycaps, L-shaped ISO Enter, responsive fullscreen layout, live **`EN / TR`** language toggle, and automatic GTK 3 fallback if PySide6 is absent.
 - **27 Built-in Presets & 25 Curated Palettes** — `cyberpunk`, `miami`, `vaporwave`, `sunset`, `aurora`, `galaxy`, `dracula`, `catppuccin`, `nord`, `gruvbox`, `amber-retro`, `blood-moon`, `emerald-gold`, `ice-fire`, `gamer-fps`, `gamer-moba`, `retro-synth`, `lava`, `ocean`, `toxic`, `cyber-lime`, `arctic-mint`, `pastel`, `sakura`, `matrix`, `stealth-red`, `turkish`.
 - **15 Live Streaming Animations (`MI_03` `0xF1`)** — `wave`, `diagonal-wave`, `plasma`, `radar`, `breathing`, `gradient-shift`, `fire`, `matrix-rain`, `twinkle`, `dual-clash`, `knight-rider`, `lightning`, `lava-lamp`, `heartbeat-ring`, `aurora-curtain`.
 - **6 Real-Time Reactive Typing Modes (`reactive`)** — passive `hidraw` key listener (`input0` 6KRO + `input1` NKRO 256-bit bitmap, zero `evdev` or `input` group needed!) powering `ripple`, `fade`, `cross`, `splash`, `spark`, and `heatmap` with optional dim ambient base glow.
 - **PipeWire Sound & Music Visualizer (`audio`)** — 5 FFT modes (`spectrum` 17-band EQ, `center-bars`, `bass-pulse`, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`).
 - **Wayland Screen Ambilight (`ambilight`)** — native XDG Desktop Portal ScreenCast (`PipeWire` + GStreamer `24×12` stream with persistent `restore_token`; X11 `ffmpeg` & KDE `spectacle` fallbacks) in 4 modes (`full-screen`, `bottom-edge`, `edge-glow`, `dominant`).
-- **Persistent Onboard Flash (`--save`)** — saves static per-key layouts to keyboard flash (`0x8B` + Mode 11) so they persist across reboots and 2.4 GHz / Bluetooth use.
+- **Named Profiles & Shortcut Cycling (`profile`)** — save any lighting setup (presets, gradients, custom per-key paint maps, animations, reactive, audio, ambilight, or hardware modes) under a name and switch instantly from the GUI or bind `eva7-rgb profile next` to a KDE / GNOME / Hyprland shortcut.
+- **Lock-Screen Auto-Off (`off_on_lock`)** — the `systemd --user` daemon listens to `org.freedesktop.ScreenSaver` over D-Bus, turning keyboard LEDs off and idling at near-0% CPU while the screen is locked, then restoring lighting automatically upon unlock.
+- **Persistent Onboard Flash (`--save`)** — writes static per-key layouts to keyboard onboard flash (`0x8B` + Mode 11) so they persist across reboots and 2.4 GHz / Bluetooth use.
 - **Hotplug-Resilient `systemd --user` Daemon** — closing the GUI seamlessly hands off any running live mode to `eva7-rgb.service`, and auto-resumes when replugging USB.
 
 ---
 
-## Installation / Kurulum
+## Installation
 
 ### Option 1: Arch Linux / CachyOS / Manjaro (`PKGBUILD`)
 
@@ -82,7 +84,7 @@ sudo ./install.sh
 ```
 
 What `install.sh` sets up:
-1. Installs [`udev/70-gamepower-eva7.rules`](udev/70-gamepower-eva7.rules) to `/etc/udev/rules.d/` (no `sudo` needed).
+1. Installs [`udev/70-gamepower-eva7.rules`](udev/70-gamepower-eva7.rules) to `/etc/udev/rules.d/` (no `sudo` needed for regular use).
 2. Links `~/.local/bin/eva7-rgb` CLI command.
 3. Adds a **GamePower EVA 7 RGB** desktop launcher and `systemd --user` service template.
 
@@ -104,7 +106,7 @@ sudo ./uninstall.sh   # if installed via install.sh
 
 ---
 
-## Usage / Kullanım
+## Usage
 
 ### Launch the Material 3 GUI
 ```bash
@@ -122,7 +124,7 @@ eva7-rgb status
 # List all presets, animations, reactive modes, audio modes, ambilight & palettes
 eva7-rgb list
 
-# Static presets & onboard flash save (Mode 11 — survives wireless/reboots!)
+# Static presets & onboard flash save (Mode 11 — survives wireless & reboots!)
 eva7-rgb preset cyberpunk --save
 eva7-rgb preset miami --save
 eva7-rgb preset blood-moon --brightness 255 --save
@@ -153,6 +155,20 @@ eva7-rgb ambilight full-screen --saturation 1.5 --smoothing 0.45
 eva7-rgb ambilight bottom-edge --saturation 1.7
 eva7-rgb ambilight dominant
 
+# Named profiles & shortcut cycling (great for KDE / GNOME / Hyprland keybindings!)
+eva7-rgb profile save Gaming --preset gamer-fps
+eva7-rgb profile save Night --animate aurora-curtain --palette nord --brightness 140
+eva7-rgb profile save Music --audio spectrum --palette cyberpunk
+eva7-rgb profile list
+eva7-rgb profile apply Gaming
+eva7-rgb profile next
+eva7-rgb profile prev
+eva7-rgb profile delete Night
+
+# Persistent user settings (UI language & lock-screen LED auto-off)
+eva7-rgb config --lang en --lock-off on
+eva7-rgb config
+
 # Built-in hardware modes (0x88 / 0x89) & factory reset
 eva7-rgb hw rotating-storm --brightness 255 --speed 4
 eva7-rgb hw always-on --color "#00ffcc" --brightness 255
@@ -160,7 +176,7 @@ eva7-rgb reset
 ```
 
 ### Autostart on Boot (`systemd --user`)
-Live animations, reactive typing, PipeWire music EQ, and Screen Ambilight can run automatically in the background and survive USB unplug/replug:
+Live animations, reactive typing, PipeWire music EQ, and Screen Ambilight can run automatically in the background, pause on screen lock, and survive USB unplug/replug:
 ```bash
 eva7-rgb autostart enable --animate lava-lamp --palette dracula --speed 1.0 --brightness 255
 eva7-rgb autostart enable --reactive ripple --palette miami --bg 8 --brightness 255
@@ -170,14 +186,14 @@ eva7-rgb autostart enable --ambilight full-screen --saturation 1.5 --smoothing 0
 eva7-rgb autostart status
 eva7-rgb autostart disable
 ```
-You can also toggle autostart with one click inside `eva7-rgb gui`.
+You can also toggle autostart and lock-screen auto-off with one click inside `eva7-rgb gui`.
 
 ---
 
 ## Hardware & Protocol Notes
 
 - Full reverse-engineered HID protocol documentation (`MI_02` `0x88`/`0x89`/`0x8B`/`0xF0`, `MI_03` `0xF1`, 88-key LED map, 2.4 GHz dongle findings): see **[`PROTOCOL.md`](PROTOCOL.md)**.
-- **2.4 GHz Wireless Dongle (`1a2c:7fff`) & Bluetooth 3.0:** The keyboard's wireless firmware does not forward live RGB control packets over RF/BT. To use your custom theme wirelessly, save any static preset, gradient, or custom per-key paint job to onboard flash over USB (`--save` / **Kalıcı Kaydet (Flash)**), then switch to 2.4 GHz or Bluetooth!
+- **2.4 GHz Wireless Dongle (`1a2c:7fff`) & Bluetooth 3.0:** The keyboard's wireless firmware does not forward live RGB control packets over RF/BT. To use your custom theme wirelessly, save any static preset, gradient, or custom per-key paint job to onboard flash over USB (`--save` / **Save to Flash**), then switch to 2.4 GHz or Bluetooth.
 
 ---
 

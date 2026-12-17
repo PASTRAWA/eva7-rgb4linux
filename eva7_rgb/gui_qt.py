@@ -27,9 +27,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QColorDialog,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QPushButton,
@@ -65,6 +67,15 @@ from .effects import (
 )
 from .keymap import KEYS, ZONES
 from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
+from .profiles import (
+    delete_profile,
+    load_profiles,
+    load_settings,
+    save_settings,
+    tr_mode_label,
+    tr_text,
+    upsert_profile,
+)
 from .protocol import HW_MODES, Eva7Error, Eva7Keyboard, RGB, discover_nodes
 from .reactive import (
     REACTIVE_MODES,
@@ -80,6 +91,7 @@ from .service import (
     is_service_enabled,
     load_autostart_config,
     reload_service,
+    reload_service_if_active,
     start_service,
     stop_service_if_running,
 )
@@ -126,6 +138,10 @@ class NavRailButton(QWidget):
 
     def set_selected(self, selected: bool) -> None:
         self._selected = selected
+        self.update()
+
+    def set_label(self, label: str) -> None:
+        self.label_text = label
         self.update()
 
     def set_m3_palette(self, pal: M3Palette) -> None:
@@ -250,6 +266,12 @@ class SwatchCard(QWidget):
         self._selected = selected
         self.update()
 
+    def set_title(self, title: str, tooltip: str = "") -> None:
+        self.title = title
+        if tooltip:
+            self.setToolTip(tooltip)
+        self.update()
+
     def set_m3_palette(self, pal: M3Palette) -> None:
         self._palette = pal
         self.update()
@@ -338,6 +360,11 @@ class PaletteChip(QWidget):
         self._selected = selected
         self.update()
 
+    def set_label(self, label: str) -> None:
+        self.label_text = label
+        self.updateGeometry()
+        self.update()
+
     def set_m3_palette(self, pal: M3Palette) -> None:
         self._palette = pal
         self.update()
@@ -416,9 +443,13 @@ class ColorSwatchButton(QPushButton):
         self._color = color
         self.update()
 
+    def set_label(self, label: str) -> None:
+        self._label = label
+        self.update()
+
     def _pick(self) -> None:
         initial = QColor(*self._color)
-        picked = QColorDialog.getColor(initial, self, "Renk Seç")
+        picked = QColorDialog.getColor(initial, self, "Select Color")
         if picked.isValid():
             self._color = (picked.red(), picked.green(), picked.blue())
             self.update()
@@ -1091,6 +1122,12 @@ class Eva7MaterialWindow(QMainWindow):
         self._m3_timer = QTimer(self)
         self._m3_timer.setInterval(30)
         self._m3_timer.timeout.connect(self._tick_theme_transition)
+        self._settings = load_settings()
+        self._lang: str = self._settings.get("lang", "en")
+        self._off_on_lock: bool = bool(self._settings.get("off_on_lock", True))
+        self._active_profile: str = str(self._settings.get("active_profile") or "")
+        self._stop_btns: List[QPushButton] = []
+
         self._nav_buttons: List[NavRailButton] = []
         self._preset_cards: Dict[str, SwatchCard] = {}
         self._anim_mode_chips: Dict[str, QPushButton] = {}
@@ -1105,9 +1142,17 @@ class Eva7MaterialWindow(QMainWindow):
         self._hw_dir_chips: Dict[int, QPushButton] = {}
 
         self._build_ui()
+        self._retranslate_ui()
+        self._refresh_profile_combo(select_name=self._active_profile)
         self._apply_dynamic_theme(PALETTES["cyberpunk"], force=True)
         self._try_connect()
         self._restore_saved_state()
+
+    def _t(self, key: str, **kwargs) -> str:
+        return tr_text(self._lang, key, **kwargs)
+
+    def _fmt_pct(self, pct: int) -> str:
+        return f"%{pct}" if self._lang == "tr" else f"{pct}%"
 
     def _load_custom_map(self) -> Dict[int, RGB]:
         try:
@@ -1208,6 +1253,12 @@ class Eva7MaterialWindow(QMainWindow):
 
         rail_lay.addStretch(1)
 
+        self.lang_btn = QPushButton("EN · TR")
+        self.lang_btn.setProperty("variant", "chip")
+        self.lang_btn.setToolTip("Switch UI language (English / Türkçe)")
+        self.lang_btn.clicked.connect(self._on_toggle_language)
+        rail_lay.addWidget(self.lang_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
+
         self.reconn_btn = QPushButton("Bağlan")
         self.reconn_btn.setProperty("variant", "chip")
         self.reconn_btn.setToolTip("Klavyeyi yeniden tara")
@@ -1222,7 +1273,7 @@ class Eva7MaterialWindow(QMainWindow):
         main_lay.setContentsMargins(18, 14, 18, 14)
         main_lay.setSpacing(12)
 
-        # Top stage card (Status + Brightness + Sculpted Keyboard)
+        # Top stage card (Status + Profiles + Brightness + Sculpted Keyboard)
         stage = QFrame()
         stage.setObjectName("StageCard")
         stage_lay = QVBoxLayout(stage)
@@ -1230,19 +1281,36 @@ class Eva7MaterialWindow(QMainWindow):
         stage_lay.setSpacing(8)
 
         stage_top = QHBoxLayout()
-        stage_top.setSpacing(12)
+        stage_top.setSpacing(10)
         self.status_lbl = QLabel("Klavye aranıyor...")
         self.status_lbl.setObjectName("StatusWarn")
         stage_top.addWidget(self.status_lbl, stretch=1)
 
-        b_lbl = QLabel("Parlaklık")
-        b_lbl.setObjectName("MutedLabel")
-        stage_top.addWidget(b_lbl)
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(135)
+        self.profile_combo.setMaximumWidth(180)
+        self.profile_combo.activated.connect(self._on_profile_selected)
+        stage_top.addWidget(self.profile_combo)
+
+        self.profile_save_btn = QPushButton("Save")
+        self.profile_save_btn.setProperty("variant", "chip")
+        self.profile_save_btn.clicked.connect(self._on_profile_save)
+        stage_top.addWidget(self.profile_save_btn)
+
+        self.profile_del_btn = QPushButton("×")
+        self.profile_del_btn.setProperty("variant", "icon")
+        self.profile_del_btn.setFixedSize(32, 32)
+        self.profile_del_btn.clicked.connect(self._on_profile_delete)
+        stage_top.addWidget(self.profile_del_btn)
+
+        self._lbl_brightness = QLabel("Parlaklık")
+        self._lbl_brightness.setObjectName("MutedLabel")
+        stage_top.addWidget(self._lbl_brightness)
 
         self.bright_slider = QSlider(Qt.Orientation.Horizontal)
         self.bright_slider.setRange(0, 255)
         self.bright_slider.setValue(self.brightness)
-        self.bright_slider.setFixedWidth(150)
+        self.bright_slider.setFixedWidth(130)
         self.bright_slider.valueChanged.connect(self._on_brightness_changed)
         stage_top.addWidget(self.bright_slider)
 
@@ -1284,19 +1352,22 @@ class Eva7MaterialWindow(QMainWindow):
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
 
-        self.msg_lbl = QLabel("Hazır. Bir kombinasyon veya canlı mod seçin.")
+        self.msg_lbl = QLabel("Hazır.")
         self.msg_lbl.setObjectName("MutedLabel")
         bottom.addWidget(self.msg_lbl, stretch=1)
 
+        self.lock_off_chk = QCheckBox("Off on Lock")
+        self.lock_off_chk.setChecked(self._off_on_lock)
+        self.lock_off_chk.toggled.connect(self._on_lock_off_toggled)
+        bottom.addWidget(self.lock_off_chk)
+
         self.flash_btn = QPushButton("Kalıcı Kaydet (Flash)")
         self.flash_btn.setProperty("variant", "tonal")
-        self.flash_btn.setToolTip("Mevcut statik renk düzenini klavye dahili hafızasına (Mod 11) yazar")
         self.flash_btn.clicked.connect(self._on_save_current_flash)
         bottom.addWidget(self.flash_btn)
 
         self.autostart_btn = QPushButton("Açılışta Başlat")
         self.autostart_btn.setProperty("variant", "filled")
-        self.autostart_btn.setToolTip("Aktif modu kaydeder ve sistem açılışında systemd servisiyle çalıştırır")
         self.autostart_btn.clicked.connect(self._on_autostart_enable)
         bottom.addWidget(self.autostart_btn)
 
@@ -1343,9 +1414,9 @@ class Eva7MaterialWindow(QMainWindow):
         glay.setContentsMargins(12, 8, 12, 8)
         glay.setSpacing(10)
 
-        glbl = QLabel("Özel Gradyan")
-        glbl.setObjectName("SectionTitle")
-        glay.addWidget(glbl)
+        self._lbl_custom_grad = QLabel("Özel Gradyan")
+        self._lbl_custom_grad.setObjectName("SectionTitle")
+        glay.addWidget(self._lbl_custom_grad)
 
         self.grad_c1 = ColorSwatchButton((255, 0, 128), "1")
         self.grad_c2 = ColorSwatchButton((120, 0, 255), "2")
@@ -1361,9 +1432,9 @@ class Eva7MaterialWindow(QMainWindow):
         glay.addWidget(self.grad_use3)
         glay.addWidget(self.grad_c3)
 
-        albl = QLabel("Açı")
-        albl.setObjectName("MutedLabel")
-        glay.addWidget(albl)
+        self._lbl_angle = QLabel("Açı")
+        self._lbl_angle.setObjectName("MutedLabel")
+        glay.addWidget(self._lbl_angle)
 
         self.grad_angle = QSlider(Qt.Orientation.Horizontal)
         self.grad_angle.setRange(0, 180)
@@ -1372,10 +1443,10 @@ class Eva7MaterialWindow(QMainWindow):
         self.grad_angle.valueChanged.connect(lambda _v: self._on_gradient_apply())
         glay.addWidget(self.grad_angle)
 
-        apply_g = QPushButton("Uygula")
-        apply_g.setProperty("variant", "tonal")
-        apply_g.clicked.connect(self._on_gradient_apply)
-        glay.addWidget(apply_g)
+        self._btn_apply_grad = QPushButton("Uygula")
+        self._btn_apply_grad.setProperty("variant", "tonal")
+        self._btn_apply_grad.clicked.connect(self._on_gradient_apply)
+        glay.addWidget(self._btn_apply_grad)
         glay.addStretch(1)
 
         lay.addWidget(gcard)
@@ -1387,9 +1458,9 @@ class Eva7MaterialWindow(QMainWindow):
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(8)
 
-        t1 = QLabel("Canlı Efekt")
-        t1.setObjectName("SectionTitle")
-        lay.addWidget(t1)
+        self._lbl_anim_fx = QLabel("Canlı Efekt")
+        self._lbl_anim_fx.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_anim_fx)
 
         eff_grid = QGridLayout()
         eff_grid.setSpacing(5)
@@ -1403,9 +1474,9 @@ class Eva7MaterialWindow(QMainWindow):
             eff_grid.addWidget(btn, idx // 5, idx % 5)
         lay.addLayout(eff_grid)
 
-        t2 = QLabel("Renk Paleti")
-        t2.setObjectName("SectionTitle")
-        lay.addWidget(t2)
+        self._lbl_anim_pal = QLabel("Renk Paleti")
+        self._lbl_anim_pal.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_anim_pal)
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
@@ -1433,9 +1504,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.setContentsMargins(10, 7, 10, 7)
         clay.setSpacing(7)
 
-        clbl = QLabel("Özel")
-        clbl.setObjectName("MutedLabel")
-        clay.addWidget(clbl)
+        self._lbl_anim_custom = QLabel("Özel")
+        self._lbl_anim_custom.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_anim_custom)
 
         self.anim_c1 = ColorSwatchButton((255, 0, 100), "1")
         self.anim_c2 = ColorSwatchButton((0, 255, 220), "2")
@@ -1446,9 +1517,9 @@ class Eva7MaterialWindow(QMainWindow):
             clay.addWidget(cb)
 
         clay.addSpacing(4)
-        slbl = QLabel("Hız")
-        slbl.setObjectName("MutedLabel")
-        clay.addWidget(slbl)
+        self._lbl_anim_speed = QLabel("Hız")
+        self._lbl_anim_speed.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_anim_speed)
 
         self.anim_speed = QSlider(Qt.Orientation.Horizontal)
         self.anim_speed.setRange(2, 50)  # 0.2x .. 5.0x
@@ -1475,6 +1546,7 @@ class Eva7MaterialWindow(QMainWindow):
         stop_btn = QPushButton("Durdur")
         stop_btn.setProperty("variant", "chip")
         stop_btn.clicked.connect(self._on_stop_live_clicked)
+        self._stop_btns.append(stop_btn)
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
@@ -1486,9 +1558,9 @@ class Eva7MaterialWindow(QMainWindow):
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(12)
 
-        t1 = QLabel("Tuş Tepkili Efekt (Bastıkça Aktif)")
-        t1.setObjectName("SectionTitle")
-        lay.addWidget(t1)
+        self._lbl_reactive_title = QLabel("Tuş Tepkili Efekt (Bastıkça Aktif)")
+        self._lbl_reactive_title.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_reactive_title)
 
         mode_grid = QGridLayout()
         mode_grid.setSpacing(7)
@@ -1502,9 +1574,9 @@ class Eva7MaterialWindow(QMainWindow):
             mode_grid.addWidget(btn, idx // 3, idx % 3)
         lay.addLayout(mode_grid)
 
-        t2 = QLabel("Renk Paleti")
-        t2.setObjectName("SectionTitle")
-        lay.addWidget(t2)
+        self._lbl_reactive_pal = QLabel("Renk Paleti")
+        self._lbl_reactive_pal.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_reactive_pal)
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
@@ -1531,9 +1603,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.setContentsMargins(12, 8, 12, 8)
         clay.setSpacing(9)
 
-        clbl = QLabel("Özel")
-        clbl.setObjectName("MutedLabel")
-        clay.addWidget(clbl)
+        self._lbl_reactive_custom = QLabel("Özel")
+        self._lbl_reactive_custom.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_reactive_custom)
 
         self.reactive_c1 = ColorSwatchButton((255, 0, 120), "1")
         self.reactive_c2 = ColorSwatchButton((0, 230, 255), "2")
@@ -1543,9 +1615,9 @@ class Eva7MaterialWindow(QMainWindow):
             clay.addWidget(cb)
 
         clay.addSpacing(6)
-        slbl = QLabel("Hız")
-        slbl.setObjectName("MutedLabel")
-        clay.addWidget(slbl)
+        self._lbl_reactive_speed = QLabel("Hız")
+        self._lbl_reactive_speed.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_reactive_speed)
 
         self.reactive_speed = QSlider(Qt.Orientation.Horizontal)
         self.reactive_speed.setRange(3, 25)  # 0.3 .. 2.5
@@ -1560,10 +1632,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.addWidget(self.reactive_speed_lbl)
 
         clay.addSpacing(4)
-        bglbl = QLabel("Taban")
-        bglbl.setObjectName("MutedLabel")
-        bglbl.setToolTip("Tuşa basılmadığında hafif arka plan ışığı (%0 = tamamen karanlık)")
-        clay.addWidget(bglbl)
+        self._lbl_reactive_bg = QLabel("Taban")
+        self._lbl_reactive_bg.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_reactive_bg)
 
         self.reactive_bg = QSlider(Qt.Orientation.Horizontal)
         self.reactive_bg.setRange(0, 35)  # 0% .. 35%
@@ -1582,6 +1653,7 @@ class Eva7MaterialWindow(QMainWindow):
         stop_btn = QPushButton("Durdur")
         stop_btn.setProperty("variant", "chip")
         stop_btn.clicked.connect(self._on_stop_live_clicked)
+        self._stop_btns.append(stop_btn)
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
@@ -1595,9 +1667,9 @@ class Eva7MaterialWindow(QMainWindow):
 
         top_row = QHBoxLayout()
         top_row.setSpacing(10)
-        t1 = QLabel("PipeWire Görselleştirme Modu")
-        t1.setObjectName("SectionTitle")
-        top_row.addWidget(t1)
+        self._lbl_audio_title = QLabel("PipeWire Görselleştirme Modu")
+        self._lbl_audio_title.setObjectName("SectionTitle")
+        top_row.addWidget(self._lbl_audio_title)
         top_row.addStretch(1)
 
         for key, short in (("system", "Sistem Sesi / Müzik"), ("mic", "Mikrofon")):
@@ -1620,9 +1692,9 @@ class Eva7MaterialWindow(QMainWindow):
             mode_row.addWidget(btn)
         lay.addLayout(mode_row)
 
-        t2 = QLabel("Renk Paleti")
-        t2.setObjectName("SectionTitle")
-        lay.addWidget(t2)
+        self._lbl_audio_pal = QLabel("Renk Paleti")
+        self._lbl_audio_pal.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_audio_pal)
 
         pal_scroll = QScrollArea()
         pal_scroll.setWidgetResizable(True)
@@ -1649,9 +1721,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.setContentsMargins(12, 8, 12, 8)
         clay.setSpacing(10)
 
-        clbl = QLabel("Özel")
-        clbl.setObjectName("MutedLabel")
-        clay.addWidget(clbl)
+        self._lbl_audio_custom = QLabel("Özel")
+        self._lbl_audio_custom.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_audio_custom)
 
         self.audio_c1 = ColorSwatchButton((0, 255, 140), "1")
         self.audio_c2 = ColorSwatchButton((0, 180, 255), "2")
@@ -1661,9 +1733,9 @@ class Eva7MaterialWindow(QMainWindow):
             clay.addWidget(cb)
 
         clay.addSpacing(8)
-        slbl = QLabel("Hassasiyet")
-        slbl.setObjectName("MutedLabel")
-        clay.addWidget(slbl)
+        self._lbl_audio_sens = QLabel("Hassasiyet")
+        self._lbl_audio_sens.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_audio_sens)
 
         self.audio_sens = QSlider(Qt.Orientation.Horizontal)
         self.audio_sens.setRange(3, 30)  # 0.3 .. 3.0
@@ -1682,6 +1754,7 @@ class Eva7MaterialWindow(QMainWindow):
         stop_btn = QPushButton("Durdur")
         stop_btn.setProperty("variant", "chip")
         stop_btn.clicked.connect(self._on_stop_live_clicked)
+        self._stop_btns.append(stop_btn)
         clay.addWidget(stop_btn)
 
         lay.addWidget(ctrl)
@@ -1693,17 +1766,17 @@ class Eva7MaterialWindow(QMainWindow):
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(12)
 
-        t1 = QLabel("Ekran Ambilight (Screen Sync)")
-        t1.setObjectName("SectionTitle")
-        lay.addWidget(t1)
+        self._lbl_ambi_title = QLabel("Ekran Ambilight (Screen Sync)")
+        self._lbl_ambi_title.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_ambi_title)
 
-        info = QLabel(
+        self._lbl_ambi_info = QLabel(
             "Wayland (PipeWire ScreenCast) üzerinden ekran renklerini canlı yakalayıp 88 tuşa yansıtır. "
             "İlk başlatmada KDE ekran paylaşım onayı ister ve izni hatırlar."
         )
-        info.setObjectName("MutedLabel")
-        info.setWordWrap(True)
-        lay.addWidget(info)
+        self._lbl_ambi_info.setObjectName("MutedLabel")
+        self._lbl_ambi_info.setWordWrap(True)
+        lay.addWidget(self._lbl_ambi_info)
 
         mode_grid = QGridLayout()
         mode_grid.setSpacing(8)
@@ -1724,10 +1797,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.setContentsMargins(12, 10, 12, 10)
         clay.setSpacing(10)
 
-        slbl = QLabel("Canlılık")
-        slbl.setObjectName("MutedLabel")
-        slbl.setToolTip("Ekrandaki soluk tonları LED'lerde daha canlı gösterir")
-        clay.addWidget(slbl)
+        self._lbl_ambi_sat = QLabel("Canlılık")
+        self._lbl_ambi_sat.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_ambi_sat)
 
         self.ambi_sat = QSlider(Qt.Orientation.Horizontal)
         self.ambi_sat.setRange(8, 25)  # 0.8x .. 2.5x
@@ -1742,10 +1814,9 @@ class Eva7MaterialWindow(QMainWindow):
         clay.addWidget(self.ambi_sat_lbl)
 
         clay.addSpacing(8)
-        smlbl = QLabel("Yumuşatma")
-        smlbl.setObjectName("MutedLabel")
-        smlbl.setToolTip("Sahne geçişlerinde titreşimi azaltır (%0 = anlık, %85 = sinema akışı)")
-        clay.addWidget(smlbl)
+        self._lbl_ambi_smooth = QLabel("Yumuşatma")
+        self._lbl_ambi_smooth.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_ambi_smooth)
 
         self.ambi_smooth = QSlider(Qt.Orientation.Horizontal)
         self.ambi_smooth.setRange(0, 85)  # 0% .. 85%
@@ -1761,15 +1832,15 @@ class Eva7MaterialWindow(QMainWindow):
 
         clay.addStretch(1)
 
-        repick_btn = QPushButton("Ekran Seç")
-        repick_btn.setProperty("variant", "chip")
-        repick_btn.setToolTip("Kayıtlı ekran paylaşım iznini sıfırlayıp monitör seçim penceresini açar")
-        repick_btn.clicked.connect(self._on_ambi_repick_screen)
-        clay.addWidget(repick_btn)
+        self._btn_ambi_repick = QPushButton("Ekran Seç")
+        self._btn_ambi_repick.setProperty("variant", "chip")
+        self._btn_ambi_repick.clicked.connect(self._on_ambi_repick_screen)
+        clay.addWidget(self._btn_ambi_repick)
 
         stop_btn = QPushButton("Durdur")
         stop_btn.setProperty("variant", "chip")
         stop_btn.clicked.connect(self._on_stop_live_clicked)
+        self._stop_btns.append(stop_btn)
         clay.addWidget(stop_btn)
 
         lay.addStretch(1)
@@ -1782,9 +1853,9 @@ class Eva7MaterialWindow(QMainWindow):
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(12)
 
-        hint = QLabel("Üstteki klavye tuşlarına tıklayarak veya sürükleyerek her tuşu ayrı boyayın.")
-        hint.setObjectName("MutedLabel")
-        lay.addWidget(hint)
+        self._lbl_paint_hint = QLabel("Üstteki klavye tuşlarına tıklayarak veya sürükleyerek her tuşu ayrı boyayın.")
+        self._lbl_paint_hint.setObjectName("MutedLabel")
+        lay.addWidget(self._lbl_paint_hint)
 
         brush_card = QFrame()
         brush_card.setObjectName("SubCard")
@@ -1792,9 +1863,9 @@ class Eva7MaterialWindow(QMainWindow):
         blay.setContentsMargins(12, 8, 12, 8)
         blay.setSpacing(8)
 
-        blbl = QLabel("Fırça")
-        blbl.setObjectName("SectionTitle")
-        blay.addWidget(blbl)
+        self._lbl_paint_brush = QLabel("Fırça")
+        self._lbl_paint_brush.setObjectName("SectionTitle")
+        blay.addWidget(self._lbl_paint_brush)
 
         self.brush_btn = ColorSwatchButton((0, 240, 255), "Renk Seç")
         self.brush_btn.color_changed.connect(lambda c: self._apply_dynamic_theme([c]))
@@ -1823,24 +1894,25 @@ class Eva7MaterialWindow(QMainWindow):
 
         blay.addStretch(1)
 
-        fill_btn = QPushButton("Tümünü Boya")
-        fill_btn.setProperty("variant", "tonal")
-        fill_btn.clicked.connect(self._on_paint_all)
-        blay.addWidget(fill_btn)
+        self._btn_paint_fill = QPushButton("Tümünü Boya")
+        self._btn_paint_fill.setProperty("variant", "tonal")
+        self._btn_paint_fill.clicked.connect(self._on_paint_all)
+        blay.addWidget(self._btn_paint_fill)
 
-        clear_btn = QPushButton("Temizle")
-        clear_btn.setProperty("variant", "chip")
-        clear_btn.clicked.connect(self._on_paint_clear)
-        blay.addWidget(clear_btn)
+        self._btn_paint_clear = QPushButton("Temizle")
+        self._btn_paint_clear.setProperty("variant", "chip")
+        self._btn_paint_clear.clicked.connect(self._on_paint_clear)
+        blay.addWidget(self._btn_paint_clear)
 
         lay.addWidget(brush_card)
 
-        ztitle = QLabel("Hızlı Bölge Boyama")
-        ztitle.setObjectName("SectionTitle")
-        lay.addWidget(ztitle)
+        self._lbl_paint_zones = QLabel("Hızlı Bölge Boyama")
+        self._lbl_paint_zones.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_paint_zones)
 
         zrow = QHBoxLayout()
         zrow.setSpacing(7)
+        self._zone_arrows_btn: Optional[QPushButton] = None
         for z_key, z_lbl in [
             ("wasd", "WASD"),
             ("qwer", "QWER"),
@@ -1854,6 +1926,8 @@ class Eva7MaterialWindow(QMainWindow):
             b = QPushButton(z_lbl)
             b.setProperty("variant", "chip")
             b.clicked.connect(lambda _c=False, zk=z_key: self._on_paint_zone(zk))
+            if z_key == "arrows":
+                self._zone_arrows_btn = b
             zrow.addWidget(b)
         zrow.addStretch(1)
         lay.addLayout(zrow)
@@ -1867,9 +1941,9 @@ class Eva7MaterialWindow(QMainWindow):
         lay.setContentsMargins(2, 2, 2, 2)
         lay.setSpacing(12)
 
-        t1 = QLabel("Klavye Dahili Donanım Modları (0x88 / 0x89)")
-        t1.setObjectName("SectionTitle")
-        lay.addWidget(t1)
+        self._lbl_hw_title = QLabel("Klavye Dahili Donanım Modları (0x88 / 0x89)")
+        self._lbl_hw_title.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_hw_title)
 
         grid = QGridLayout()
         grid.setSpacing(7)
@@ -1897,9 +1971,9 @@ class Eva7MaterialWindow(QMainWindow):
         self.hw_colorful.toggled.connect(lambda _v: self._apply_hw_mode())
         clay.addWidget(self.hw_colorful)
 
-        slbl = QLabel("Hız")
-        slbl.setObjectName("MutedLabel")
-        clay.addWidget(slbl)
+        self._lbl_hw_speed = QLabel("Hız")
+        self._lbl_hw_speed.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_hw_speed)
 
         self.hw_speed = QSlider(Qt.Orientation.Horizontal)
         self.hw_speed.setRange(0, 5)
@@ -1908,9 +1982,9 @@ class Eva7MaterialWindow(QMainWindow):
         self.hw_speed.valueChanged.connect(lambda _v: self._apply_hw_mode())
         clay.addWidget(self.hw_speed)
 
-        dlbl = QLabel("Yön")
-        dlbl.setObjectName("MutedLabel")
-        clay.addWidget(dlbl)
+        self._lbl_hw_dir = QLabel("Yön")
+        self._lbl_hw_dir.setObjectName("MutedLabel")
+        clay.addWidget(self._lbl_hw_dir)
 
         for idx, sym in enumerate(("→", "←", "↑", "↓")):
             db = QPushButton(sym)
@@ -1922,14 +1996,216 @@ class Eva7MaterialWindow(QMainWindow):
 
         clay.addStretch(1)
 
-        reset_btn = QPushButton("Fabrika Sıfırla")
-        reset_btn.setProperty("variant", "danger")
-        reset_btn.clicked.connect(self._on_hw_reset)
-        clay.addWidget(reset_btn)
+        self._btn_hw_reset = QPushButton("Fabrika Sıfırla")
+        self._btn_hw_reset.setProperty("variant", "danger")
+        self._btn_hw_reset.clicked.connect(self._on_hw_reset)
+        clay.addWidget(self._btn_hw_reset)
 
         lay.addStretch(1)
         lay.addWidget(ctrl)
         return page
+
+    # --- Live i18n (EN / TR), Lock-Screen Toggle & Named Profiles ---
+
+    def _on_toggle_language(self) -> None:
+        self._lang = "tr" if self._lang == "en" else "en"
+        save_settings({"lang": self._lang})
+        self._retranslate_ui()
+
+    def _on_lock_off_toggled(self, checked: bool) -> None:
+        self._off_on_lock = bool(checked)
+        save_settings({"off_on_lock": self._off_on_lock})
+        reload_service_if_active()
+        self._set_message(self._t("msg_lock_on" if self._off_on_lock else "msg_lock_off"))
+
+    def _retranslate_ui(self) -> None:
+        nav_keys = ("nav_presets", "nav_anim", "nav_reactive", "nav_audio", "nav_ambilight", "nav_paint", "nav_hw")
+        for btn, key in zip(self._nav_buttons, nav_keys):
+            btn.set_label(self._t(key))
+
+        self.lang_btn.setText("EN · TR" if self._lang == "en" else "TR · EN")
+        self.reconn_btn.setText(self._t("btn_reconnect"))
+        self.reconn_btn.setToolTip(self._t("btn_reconnect_tip"))
+
+        self._lbl_brightness.setText(self._t("lbl_brightness"))
+        self.bright_val_lbl.setText(self._fmt_pct(int(round(self.brightness * 100 / 255))))
+
+        self.profile_save_btn.setText(self._t("btn_prof_save"))
+        self.profile_save_btn.setToolTip(self._t("btn_prof_save_tip"))
+        self.profile_del_btn.setToolTip(self._t("btn_prof_del_tip"))
+        if self.profile_combo.count() > 0:
+            self.profile_combo.setItemText(0, self._t("profile_none"))
+
+        self.lock_off_chk.setText(self._t("chk_lock_off"))
+        self.lock_off_chk.setToolTip(self._t("chk_lock_off_tip"))
+        self.flash_btn.setText(self._t("btn_flash"))
+        self.flash_btn.setToolTip(self._t("btn_flash_tip"))
+        self.autostart_btn.setToolTip(self._t("btn_autostart_tip"))
+        self.autostart_off_btn.setText(self._t("btn_stop_svc"))
+        self._refresh_autostart_buttons()
+
+        # Presets page
+        for key, card in self._preset_cards.items():
+            title = tr_mode_label(self._lang, "preset", key, STATIC_PRESETS[key]["label"])
+            card.set_title(title, tooltip=title)
+        self._lbl_custom_grad.setText(self._t("lbl_custom_grad"))
+        self.grad_use3.setText(self._t("chk_color3"))
+        self._lbl_angle.setText(self._t("lbl_angle"))
+        self._btn_apply_grad.setText(self._t("btn_apply"))
+
+        # Animations page
+        self._lbl_anim_fx.setText(self._t("lbl_live_fx"))
+        self._lbl_anim_pal.setText(self._t("lbl_palette"))
+        self._lbl_anim_custom.setText(self._t("lbl_custom"))
+        self._lbl_anim_speed.setText(self._t("lbl_speed"))
+        for key, btn in self._anim_mode_chips.items():
+            lbl = tr_mode_label(self._lang, "anim", key, ANIMATIONS[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
+            btn.setToolTip(lbl)
+        if "__custom__" in self._anim_pal_chips:
+            self._anim_pal_chips["__custom__"].set_label(self._t("pal_custom"))
+
+        # Reactive page
+        self._lbl_reactive_title.setText(self._t("lbl_reactive_title"))
+        self._lbl_reactive_pal.setText(self._t("lbl_palette"))
+        self._lbl_reactive_custom.setText(self._t("lbl_custom"))
+        self._lbl_reactive_speed.setText(self._t("lbl_speed"))
+        self._lbl_reactive_bg.setText(self._t("lbl_base_glow"))
+        self._lbl_reactive_bg.setToolTip(self._t("lbl_base_glow_tip"))
+        self.reactive_bg_lbl.setText(self._fmt_pct(self.reactive_bg.value()))
+        for key, btn in self._reactive_mode_chips.items():
+            lbl = tr_mode_label(self._lang, "reactive", key, REACTIVE_MODES[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
+        if "__custom__" in self._reactive_pal_chips:
+            self._reactive_pal_chips["__custom__"].set_label(self._t("pal_custom"))
+
+        # Audio page
+        self._lbl_audio_title.setText(self._t("lbl_audio_title"))
+        self._lbl_audio_pal.setText(self._t("lbl_palette"))
+        self._lbl_audio_custom.setText(self._t("lbl_custom"))
+        self._lbl_audio_sens.setText(self._t("lbl_sens"))
+        if "system" in self._audio_src_chips:
+            self._audio_src_chips["system"].setText(self._t("src_system"))
+        if "mic" in self._audio_src_chips:
+            self._audio_src_chips["mic"].setText(self._t("src_mic"))
+        for key, btn in self._audio_mode_chips.items():
+            lbl = tr_mode_label(self._lang, "audio", key, AUDIO_MODES[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
+            btn.setToolTip(lbl)
+        if "__custom__" in self._audio_pal_chips:
+            self._audio_pal_chips["__custom__"].set_label(self._t("pal_custom"))
+
+        # Ambilight page
+        self._lbl_ambi_title.setText(self._t("lbl_ambi_title"))
+        self._lbl_ambi_info.setText(self._t("lbl_ambi_info"))
+        self._lbl_ambi_sat.setText(self._t("lbl_sat"))
+        self._lbl_ambi_sat.setToolTip(self._t("lbl_sat_tip"))
+        self._lbl_ambi_smooth.setText(self._t("lbl_smooth"))
+        self._lbl_ambi_smooth.setToolTip(self._t("lbl_smooth_tip"))
+        self.ambi_smooth_lbl.setText(self._fmt_pct(self.ambi_smooth.value()))
+        self._btn_ambi_repick.setText(self._t("btn_repick"))
+        self._btn_ambi_repick.setToolTip(self._t("btn_repick_tip"))
+        for key, btn in self._ambi_mode_chips.items():
+            lbl = tr_mode_label(self._lang, "ambilight", key, AMBILIGHT_MODES[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
+
+        # Painter page
+        self._lbl_paint_hint.setText(self._t("lbl_paint_hint"))
+        self._lbl_paint_brush.setText(self._t("lbl_brush"))
+        self.brush_btn.set_label(self._t("btn_pick_color"))
+        self._btn_paint_fill.setText(self._t("btn_fill_all"))
+        self._btn_paint_clear.setText(self._t("btn_clear"))
+        self._lbl_paint_zones.setText(self._t("lbl_quick_zones"))
+        if self._zone_arrows_btn is not None:
+            self._zone_arrows_btn.setText(self._t("zone_arrows"))
+
+        # Hardware page
+        self._lbl_hw_title.setText(self._t("lbl_hw_title"))
+        for key, btn in self._hw_mode_chips.items():
+            lbl = tr_mode_label(self._lang, "hw", key, HW_MODES[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
+            btn.setToolTip(lbl)
+        self.hw_color.set_label(self._t("btn_color"))
+        self.hw_colorful.setText(self._t("chk_colorful"))
+        self._lbl_hw_speed.setText(self._t("lbl_speed"))
+        self._lbl_hw_dir.setText(self._t("lbl_dir"))
+        self._btn_hw_reset.setText(self._t("btn_reset"))
+
+        # Shared Stop buttons
+        for sb in self._stop_btns:
+            sb.setText(self._t("btn_stop"))
+
+        self._update_connection_status_label()
+
+    def _update_connection_status_label(self) -> None:
+        if self.connected:
+            self.status_lbl.setText(
+                self._t("status_connected", mi02=self.kb.nodes.mi02, mi03=self.kb.nodes.mi03 or "-")
+            )
+            self.status_lbl.setObjectName("StatusOk")
+        else:
+            nodes = discover_nodes()
+            hint = nodes.mi02 or self._t("status_no_usb")
+            self.status_lbl.setText(self._t("status_preview", hint=hint))
+            self.status_lbl.setObjectName("StatusWarn")
+        self.status_lbl.style().unpolish(self.status_lbl)
+        self.status_lbl.style().polish(self.status_lbl)
+
+    def _refresh_profile_combo(self, select_name: str = "") -> None:
+        profiles = load_profiles()
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem(self._t("profile_none"), "")
+        target_idx = 0
+        for idx, name in enumerate(profiles.keys(), start=1):
+            self.profile_combo.addItem(name, name)
+            if name == select_name:
+                target_idx = idx
+        self.profile_combo.setCurrentIndex(target_idx)
+        self.profile_combo.blockSignals(False)
+        self.profile_del_btn.setEnabled(target_idx > 0)
+
+    def _on_profile_selected(self, idx: int) -> None:
+        name = self.profile_combo.itemData(idx)
+        self.profile_del_btn.setEnabled(bool(name))
+        if not name:
+            return
+        profiles = load_profiles()
+        cfg = profiles.get(name)
+        if not cfg:
+            return
+        self._active_profile = name
+        save_settings({"active_profile": name})
+        self._apply_config(cfg, activate=True)
+        self._set_message(self._t("msg_prof_applied", name=name))
+
+    def _on_profile_save(self) -> None:
+        current = self.profile_combo.currentData() or ""
+        name, ok = QInputDialog.getText(
+            self,
+            self._t("dlg_prof_title"),
+            self._t("dlg_prof_prompt"),
+            text=str(current),
+        )
+        if not ok or not name.strip():
+            return
+        cfg = self._build_current_autostart_config()
+        clean = upsert_profile(name, cfg)
+        self._active_profile = clean
+        save_settings({"active_profile": clean})
+        self._refresh_profile_combo(select_name=clean)
+        self._set_message(self._t("msg_prof_saved", name=clean))
+
+    def _on_profile_delete(self) -> None:
+        name = self.profile_combo.currentData()
+        if not name:
+            return
+        if delete_profile(str(name)):
+            if self._active_profile == name:
+                self._active_profile = ""
+                save_settings({"active_profile": ""})
+            self._refresh_profile_combo(select_name="")
+            self._set_message(self._t("msg_prof_deleted", name=name))
 
     # --- Helpers to refresh chip selected states ---
 
@@ -1978,27 +2254,18 @@ class Eva7MaterialWindow(QMainWindow):
             try:
                 self.kb.open()
                 self.connected = True
-                self.status_lbl.setText(
-                    f"● Bağlı — EVA 7 ({self.kb.nodes.mi02} / {self.kb.nodes.mi03 or 'MI_03 yok'})"
-                )
-                self.status_lbl.setObjectName("StatusOk")
-                self.status_lbl.style().unpolish(self.status_lbl)
-                self.status_lbl.style().polish(self.status_lbl)
-                self._set_message("Klavye hazır — tıkladığın her kombinasyon anında uygulanır.")
+                self._update_connection_status_label()
+                self._set_message(self._t("msg_ready"))
             except Eva7Error as exc:
                 self.connected = False
-                nodes = discover_nodes()
-                self.status_lbl.setText(f"○ Önizleme Modu — {nodes.mi02 or 'USB klavye bulunamadı'}")
-                self.status_lbl.setObjectName("StatusWarn")
-                self.status_lbl.style().unpolish(self.status_lbl)
-                self.status_lbl.style().polish(self.status_lbl)
+                self._update_connection_status_label()
                 self._set_message(str(exc).splitlines()[0])
 
     # --- Brightness & Live Workers ---
 
     def _on_brightness_changed(self, value: int) -> None:
         self.brightness = int(value)
-        self.bright_val_lbl.setText(f"%{int(round(value * 100 / 255))}")
+        self.bright_val_lbl.setText(self._fmt_pct(int(round(value * 100 / 255))))
         self.canvas.set_brightness(self.brightness)
         if not self.connected:
             return
@@ -2045,7 +2312,7 @@ class Eva7MaterialWindow(QMainWindow):
         if stop_service_if_running():
             self._refresh_autostart_buttons()
         self._active_kind = "static"
-        self._set_message("Canlı mod durduruldu.")
+        self._set_message(self._t("msg_stopped"))
 
     def _send_static_frame(self, frame: Dict[int, RGB], save: bool = False, quiet: bool = False) -> None:
         self._stop_live_worker()
@@ -2057,7 +2324,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.canvas.set_frame(self.current_frame)
         if not self.connected:
             if not quiet:
-                self._set_message("Önizleme güncellendi (klavyeye yazmak için USB bağlantısını kontrol edin).")
+                self._set_message(self._t("msg_preview_only"))
             return
         try:
             with self._hw_lock:
@@ -2066,11 +2333,9 @@ class Eva7MaterialWindow(QMainWindow):
                 else:
                     self.kb.stream_frame(self.current_frame, brightness=self.brightness)
             if not quiet:
-                self._set_message(
-                    "Klavye dahili hafızasına kalıcı kaydedildi (Mod 11)!" if save else "Renk kombinasyonu uygulandı."
-                )
+                self._set_message(self._t("msg_flash_ok" if save else "msg_applied"))
         except Eva7Error as exc:
-            self._set_message(f"Gönderim hatası: {exc}")
+            self._set_message(f"Error: {exc}")
 
     # --- Presets & Gradient ---
 
@@ -2081,7 +2346,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._apply_dynamic_theme(_preset_preview_colors(key))
         frame = STATIC_PRESETS[key]["fn"]()
         self._send_static_frame(frame, save=False)
-        self._set_message(f"Kombinasyon: {STATIC_PRESETS[key]['label']}")
+        lbl = tr_mode_label(self._lang, "preset", key, STATIC_PRESETS[key]["label"])
+        self._set_message(f"{self._t('nav_presets')}: {lbl}")
 
     def _on_gradient_apply(self) -> None:
         cols = [self.grad_c1.rgb, self.grad_c2.rgb]
@@ -2175,7 +2441,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         self._anim_thread = threading.Thread(target=worker, daemon=True)
         self._anim_thread.start()
-        self._set_message(f"Canlı animasyon: {ANIMATIONS[self._selected_anim]['label']}")
+        lbl = tr_mode_label(self._lang, "anim", self._selected_anim, ANIMATIONS[self._selected_anim]["label"])
+        self._set_message(self._t("msg_anim_active", label=lbl))
 
     # --- PipeWire Audio Visualizer (Instant Apply) ---
 
@@ -2270,9 +2537,9 @@ class Eva7MaterialWindow(QMainWindow):
 
         self._anim_thread = threading.Thread(target=worker, daemon=True)
         self._anim_thread.start()
-        self._set_message(
-            f"PipeWire aktif: {AUDIO_MODES[self._selected_audio_mode]['label']} ({AUDIO_SOURCES[self._selected_audio_src]['label']})"
-        )
+        lbl = tr_mode_label(self._lang, "audio", self._selected_audio_mode, AUDIO_MODES[self._selected_audio_mode]["label"])
+        src_lbl = self._t("src_system" if self._selected_audio_src == "system" else "src_mic")
+        self._set_message(self._t("msg_audio_active", label=lbl, src=src_lbl))
 
     # --- Reactive Typing Animations (Instant Apply) ---
 
@@ -2305,7 +2572,7 @@ class Eva7MaterialWindow(QMainWindow):
         spd = self.reactive_speed.value() / 10.0
         bg_pct = self.reactive_bg.value()
         self.reactive_speed_lbl.setText(f"{spd:.1f}x")
-        self.reactive_bg_lbl.setText(f"%{bg_pct}")
+        self.reactive_bg_lbl.setText(self._fmt_pct(bg_pct))
         pal = self._current_reactive_palette()
         self._reactive_engine.mode = self._selected_reactive_mode
         self._reactive_engine.palette = pal
@@ -2375,9 +2642,8 @@ class Eva7MaterialWindow(QMainWindow):
 
         self._anim_thread = threading.Thread(target=worker, daemon=True)
         self._anim_thread.start()
-        self._set_message(
-            f"Tuş tepkili aktif: {REACTIVE_MODES[self._selected_reactive_mode]['label']} — klavyede yaz veya tuşa tıkla{listen_note}"
-        )
+        lbl = tr_mode_label(self._lang, "reactive", self._selected_reactive_mode, REACTIVE_MODES[self._selected_reactive_mode]["label"])
+        self._set_message(self._t("msg_reactive_active", label=lbl, note=listen_note))
 
     # --- Screen Ambilight (Screen Sync) ---
 
@@ -2398,7 +2664,7 @@ class Eva7MaterialWindow(QMainWindow):
         sat = self.ambi_sat.value() / 10.0
         sm_pct = self.ambi_smooth.value()
         self.ambi_sat_lbl.setText(f"{sat:.1f}x")
-        self.ambi_smooth_lbl.setText(f"%{sm_pct}")
+        self.ambi_smooth_lbl.setText(self._fmt_pct(sm_pct))
         with self._ambi_lock:
             self._ambi_engine.mode = self._selected_ambi_mode
             self._ambi_engine.saturation = sat
@@ -2438,8 +2704,11 @@ class Eva7MaterialWindow(QMainWindow):
                                 except Eva7Error as exc:
                                     self._signals.status_text.emit(f"Streaming başlatılamadı: {exc}")
                                     break
+                            lbl = tr_mode_label(
+                                self._lang, "ambilight", self._selected_ambi_mode, AMBILIGHT_MODES[self._selected_ambi_mode]["label"]
+                            )
                             self._signals.status_text.emit(
-                                f"Ekran Ambilight aktif ({cap.backend_name}): {AMBILIGHT_MODES[self._selected_ambi_mode]['label']}"
+                                self._t("msg_ambi_active", backend=cap.backend_name, label=lbl)
                             )
                         with self._ambi_lock:
                             frame = self._ambi_engine.render(grid, has_frame=True)
@@ -2459,7 +2728,7 @@ class Eva7MaterialWindow(QMainWindow):
 
         self._anim_thread = threading.Thread(target=worker, daemon=True)
         self._anim_thread.start()
-        self._set_message("Ekran paylaşım akışı başlatılıyor (ilk açılışta monitörü onaylayın)...")
+        self._set_message(self._t("msg_ambi_starting"))
 
     # --- Per-Key Painter ---
 
@@ -2613,9 +2882,10 @@ class Eva7MaterialWindow(QMainWindow):
                     direction=self._selected_hw_dir,
                     colorful=self.hw_colorful.isChecked(),
                 )
-            self._set_message(f"Donanım modu: {meta['label']}")
+            lbl = tr_mode_label(self._lang, "hw", self._selected_hw_mode, meta["label"])
+            self._set_message(self._t("msg_hw_active", label=lbl))
         except Eva7Error as exc:
-            self._set_message(f"Hata: {exc}")
+            self._set_message(f"Error: {exc}")
 
     def _on_hw_reset(self) -> None:
         self._stop_live_worker()
@@ -2624,9 +2894,9 @@ class Eva7MaterialWindow(QMainWindow):
         try:
             with self._hw_lock:
                 self.kb.factory_reset()
-            self._set_message("Klavye fabrika ayarlarına sıfırlandı.")
+            self._set_message(self._t("msg_reset_ok"))
         except Eva7Error as exc:
-            self._set_message(f"Sıfırlama hatası: {exc}")
+            self._set_message(f"Error: {exc}")
 
     # --- Autostart / systemd integration ---
 
@@ -2635,11 +2905,11 @@ class Eva7MaterialWindow(QMainWindow):
         active = is_service_active()
         self.autostart_off_btn.setEnabled(enabled or active)
         if active:
-            self.autostart_btn.setText("Açılışta Başlat · Aktif")
+            self.autostart_btn.setText(self._t("btn_autostart_active"))
         elif enabled:
-            self.autostart_btn.setText("Açılışta Başlat · Kayıtlı")
+            self.autostart_btn.setText(self._t("btn_autostart_saved"))
         else:
-            self.autostart_btn.setText("Açılışta Başlat")
+            self.autostart_btn.setText(self._t("btn_autostart"))
 
     def _build_current_autostart_config(self) -> Dict[str, object]:
         page = self.stack.currentIndex()
@@ -2732,9 +3002,9 @@ class Eva7MaterialWindow(QMainWindow):
         try:
             enable_autostart(cfg)
             self._refresh_autostart_buttons()
-            self._set_message(f"systemd servisi başlatıldı · {format_autostart_summary(cfg)}")
+            self._set_message(self._t("msg_svc_started", summary=format_autostart_summary(cfg)))
         except Exception as exc:
-            self._set_message(f"Servis hatası: {exc}")
+            self._set_message(f"Error: {exc}")
             self._try_connect()
 
     def _on_autostart_disable(self) -> None:
@@ -2742,7 +3012,7 @@ class Eva7MaterialWindow(QMainWindow):
         disable_autostart()
         self._refresh_autostart_buttons()
         self._try_connect()
-        self._set_message("Otomatik başlatma servisi kapatıldı.")
+        self._set_message(self._t("msg_svc_stopped"))
 
     def _restore_saved_state(self) -> None:
         self._refresh_chip_group(self._preset_cards, self._selected_preset)
@@ -2761,12 +3031,14 @@ class Eva7MaterialWindow(QMainWindow):
         cfg = load_autostart_config()
         if not cfg:
             return
+        self._apply_config(cfg, activate=is_service_active(), force_theme=True)
 
-        self.brightness = int(cfg.get("brightness", 255))
+    def _apply_config(self, cfg: Dict[str, object], activate: bool = True, force_theme: bool = False) -> None:
+        self.brightness = max(0, min(255, int(cfg.get("brightness", 255))))
         self.bright_slider.blockSignals(True)
         self.bright_slider.setValue(self.brightness)
         self.bright_slider.blockSignals(False)
-        self.bright_val_lbl.setText(f"%{int(round(self.brightness * 100 / 255))}")
+        self.bright_val_lbl.setText(self._fmt_pct(int(round(self.brightness * 100 / 255))))
         self.canvas.set_brightness(self.brightness)
 
         kind = cfg.get("kind")
@@ -2791,9 +3063,9 @@ class Eva7MaterialWindow(QMainWindow):
             self._sync_anim_params()
             self._refresh_chip_group(self._anim_mode_chips, self._selected_anim)
             self._refresh_chip_group(self._anim_pal_chips, self._selected_anim_pal)
-            self._apply_dynamic_theme(self._current_anim_palette(), force=True)
+            self._apply_dynamic_theme(self._current_anim_palette(), force=force_theme)
             self._select_page(1)
-            if is_service_active():
+            if activate:
                 self._start_animation()
             else:
                 self.current_frame = self._anim_engine.render(0.0)
@@ -2822,10 +3094,10 @@ class Eva7MaterialWindow(QMainWindow):
             self._sync_reactive_params()
             self._refresh_chip_group(self._reactive_mode_chips, self._selected_reactive_mode)
             self._refresh_chip_group(self._reactive_pal_chips, self._selected_reactive_pal)
-            self._apply_dynamic_theme(self._current_reactive_palette(), force=True)
+            self._apply_dynamic_theme(self._current_reactive_palette(), force=force_theme)
             self._select_page(2)
-            if is_service_active():
-                self._start_reactive(initial_led=None)
+            if activate:
+                self._start_reactive(initial_led=64 if not force_theme else None)
         elif kind == "audio":
             self._active_kind = "audio"
             mode = str(cfg.get("mode", "spectrum"))
@@ -2851,9 +3123,9 @@ class Eva7MaterialWindow(QMainWindow):
             self._refresh_chip_group(self._audio_mode_chips, self._selected_audio_mode)
             self._refresh_chip_group(self._audio_src_chips, self._selected_audio_src)
             self._refresh_chip_group(self._audio_pal_chips, self._selected_audio_pal)
-            self._apply_dynamic_theme(self._current_audio_palette(), force=True)
+            self._apply_dynamic_theme(self._current_audio_palette(), force=force_theme)
             self._select_page(3)
-            if is_service_active():
+            if activate:
                 self._start_audio()
         elif kind == "ambilight":
             self._active_kind = "ambilight"
@@ -2869,7 +3141,7 @@ class Eva7MaterialWindow(QMainWindow):
             self._sync_ambi_params()
             self._refresh_chip_group(self._ambi_mode_chips, self._selected_ambi_mode)
             self._select_page(4)
-            if is_service_active():
+            if activate:
                 self._start_ambilight(force_prompt=False)
         elif kind == "hw":
             self._active_kind = "hw"
@@ -2889,18 +3161,66 @@ class Eva7MaterialWindow(QMainWindow):
             self.hw_colorful.blockSignals(False)
             self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
             self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
-            self._apply_dynamic_theme([self.hw_color.rgb], force=True)
+            self._apply_dynamic_theme([self.hw_color.rgb], force=force_theme)
             self._select_page(6)
-            self._start_hw_preview()
+            if activate and not force_theme:
+                self._apply_hw_mode()
+            else:
+                self._start_hw_preview()
+        elif kind == "gradient":
+            raw_cols = cfg.get("colors", ["#ff0080", "#7800ff", "#00f0ff"])
+            parsed = []
+            for c in raw_cols:
+                try:
+                    parsed.append(parse_hex_color(str(c)))
+                except ValueError:
+                    pass
+            if len(parsed) >= 2:
+                self.grad_c1.set_rgb(parsed[0])
+                self.grad_c2.set_rgb(parsed[1])
+                self.grad_use3.blockSignals(True)
+                if len(parsed) >= 3:
+                    self.grad_use3.setChecked(True)
+                    self.grad_c3.set_rgb(parsed[2])
+                else:
+                    self.grad_use3.setChecked(False)
+                self.grad_use3.blockSignals(False)
+                self.grad_angle.blockSignals(True)
+                self.grad_angle.setValue(int(round(float(cfg.get("angle", 25.0)))))
+                self.grad_angle.blockSignals(False)
+                self._select_page(0)
+                if activate:
+                    self._on_gradient_apply()
+                else:
+                    self._last_static_meta = dict(cfg)
+                    self.current_frame = generate_gradient(parsed, angle_deg=float(cfg.get("angle", 25.0)))
+                    self.canvas.set_frame(self.current_frame)
+                    self._apply_dynamic_theme(parsed, force=force_theme)
+        elif kind == "painter":
+            raw_map = cfg.get("keys", {})
+            if isinstance(raw_map, dict) and raw_map:
+                self.painter_frame = {int(k): (int(v[0]), int(v[1]), int(v[2])) for k, v in raw_map.items()}
+                self._last_static_meta = {"kind": "painter"}
+                self._select_page(5)
+                if activate:
+                    self._send_static_frame(self.painter_frame, save=False)
+                else:
+                    self.current_frame = dict(self.painter_frame)
+                    self.canvas.set_frame(self.painter_frame)
         elif kind == "preset":
             name = str(cfg.get("name", "cyberpunk"))
             if name in STATIC_PRESETS:
                 self._selected_preset = name
                 self._last_static_meta = {"kind": "preset", "name": name}
                 self._refresh_chip_group(self._preset_cards, name)
-                self.current_frame = STATIC_PRESETS[name]["fn"]()
-                self.canvas.set_frame(self.current_frame)
-                self._apply_dynamic_theme(_preset_preview_colors(name), force=True)
+                self._select_page(0)
+                self._apply_dynamic_theme(_preset_preview_colors(name), force=force_theme)
+                frame = STATIC_PRESETS[name]["fn"]()
+                if activate and not force_theme:
+                    self._send_static_frame(frame, save=False)
+                else:
+                    self.current_frame = frame
+                    self.canvas.set_frame(self.current_frame)
 
     def closeEvent(self, event) -> None:
         was_live = (

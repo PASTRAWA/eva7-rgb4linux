@@ -30,6 +30,16 @@ from .effects import (
     generate_zones,
     parse_hex_color,
 )
+from .profiles import (
+    PROFILES_PATH,
+    SETTINGS_PATH,
+    delete_profile,
+    get_next_profile_name,
+    load_profiles,
+    load_settings,
+    save_settings,
+    upsert_profile,
+)
 from .protocol import (
     HW_MODES,
     Eva7Error,
@@ -47,12 +57,14 @@ from .service import (
     AUTOSTART_CONFIG_PATH,
     SERVICE_NAME,
     SERVICE_PATH,
+    apply_config_via_service_or_usb,
     disable_autostart,
     enable_autostart,
     format_autostart_summary,
     is_service_active,
     is_service_enabled,
     load_autostart_config,
+    reload_service_if_active,
     run_daemon,
     stop_service_if_running,
 )
@@ -531,6 +543,152 @@ def cmd_autostart(args: argparse.Namespace) -> int:
     return 2
 
 
+def cmd_profile(args: argparse.Namespace) -> int:
+    action = args.profile_action
+    profiles = load_profiles()
+    settings = load_settings()
+    active_name = settings.get("active_profile", "")
+
+    if action == "list":
+        if not profiles:
+            print(f"No saved profiles yet ({PROFILES_PATH}).")
+            print("Save one from the GUI or run: eva7-rgb profile save Gaming --preset gamer-fps")
+            return 0
+        print(f"Saved Profiles ({len(profiles)}):")
+        for name, cfg in profiles.items():
+            mark = "*" if name == active_name else " "
+            print(f"  {mark} {name:18s} — {format_autostart_summary(cfg)}")
+        return 0
+
+    if action == "save":
+        cfg: Dict[str, object]
+        if getattr(args, "preset", None):
+            if args.preset.lower() not in STATIC_PRESETS:
+                print(f"Unknown preset: {args.preset}", file=sys.stderr)
+                return 2
+            cfg = {"kind": "preset", "name": args.preset.lower(), "brightness": args.brightness}
+        elif getattr(args, "animate", None):
+            if args.animate not in ANIMATIONS:
+                print(f"Unknown animation: {args.animate}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "animate",
+                "effect": args.animate,
+                "palette": args.palette.lower(),
+                "speed": args.speed,
+                "brightness": args.brightness,
+                "fps": 28,
+            }
+        elif getattr(args, "reactive", None):
+            if args.reactive not in REACTIVE_MODES:
+                print(f"Unknown reactive mode: {args.reactive}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "reactive",
+                "mode": args.reactive,
+                "palette": args.palette.lower(),
+                "speed": args.speed,
+                "bg_level": 0.0,
+                "brightness": args.brightness,
+                "fps": 30,
+            }
+        elif getattr(args, "audio", None):
+            if args.audio not in AUDIO_MODES:
+                print(f"Unknown audio mode: {args.audio}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "audio",
+                "mode": args.audio,
+                "source": "system",
+                "palette": args.palette.lower(),
+                "sensitivity": 1.0,
+                "brightness": args.brightness,
+                "fps": 30,
+            }
+        elif getattr(args, "ambilight", None):
+            if args.ambilight not in AMBILIGHT_MODES:
+                print(f"Unknown ambilight mode: {args.ambilight}", file=sys.stderr)
+                return 2
+            cfg = {
+                "kind": "ambilight",
+                "mode": args.ambilight,
+                "saturation": 1.5,
+                "smoothing": 0.45,
+                "brightness": args.brightness,
+                "fps": 24,
+            }
+        else:
+            existing = load_autostart_config()
+            if not existing:
+                print(
+                    "No active autostart config found. Specify e.g. --preset cyberpunk or --animate plasma.",
+                    file=sys.stderr,
+                )
+                return 2
+            cfg = existing
+
+        clean = upsert_profile(args.name, cfg)
+        save_settings({"active_profile": clean})
+        print(f"Profile saved: {clean} ({format_autostart_summary(cfg)})")
+        return 0
+
+    if action == "apply":
+        name = args.name
+        if name not in profiles:
+            print(f"Profile not found: {name}. Run 'eva7-rgb profile list' to see available profiles.", file=sys.stderr)
+            return 2
+        cfg = profiles[name]
+        via = apply_config_via_service_or_usb(cfg)
+        save_settings({"active_profile": name})
+        print(f"Profile applied ({via}): {name} — {format_autostart_summary(cfg)}")
+        return 0
+
+    if action in ("next", "prev"):
+        step = 1 if action == "next" else -1
+        nxt = get_next_profile_name(active_name, step=step)
+        if not nxt:
+            print("No saved profiles to cycle through.", file=sys.stderr)
+            return 2
+        cfg = profiles[nxt]
+        via = apply_config_via_service_or_usb(cfg)
+        save_settings({"active_profile": nxt})
+        print(f"Switched profile ({via}): {nxt} — {format_autostart_summary(cfg)}")
+        return 0
+
+    if action == "delete":
+        if delete_profile(args.name):
+            if active_name == args.name:
+                save_settings({"active_profile": ""})
+            print(f"Profile deleted: {args.name}")
+            return 0
+        print(f"Profile not found: {args.name}", file=sys.stderr)
+        return 2
+
+    return 2
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    changed = False
+    if args.lang is not None:
+        settings["lang"] = args.lang
+        changed = True
+    if args.lock_off is not None:
+        settings["off_on_lock"] = args.lock_off == "on"
+        changed = True
+    if changed:
+        save_settings(settings)
+        reload_service_if_active()
+        print("Settings updated:")
+    else:
+        print(f"Current settings ({SETTINGS_PATH}):")
+    print(f"  lang           : {settings['lang']}")
+    print(f"  off_on_lock    : {'on' if settings['off_on_lock'] else 'off'}")
+    if settings.get("active_profile"):
+        print(f"  active_profile : {settings['active_profile']}")
+    return 0
+
+
 def cmd_gui(args: argparse.Namespace) -> int:
     backend = getattr(args, "backend", "auto")
     if backend in ("auto", "qt"):
@@ -661,6 +819,34 @@ def build_parser() -> argparse.ArgumentParser:
     sh.add_argument("--direction", type=int, default=0, help="Yön 0-3")
     sh.add_argument("--colorful", action="store_true", help="Çok renkli (colorful) bayrağını aç")
     sh.set_defaults(func=cmd_hw)
+
+    sprof = sub.add_parser("profile", help="Manage and switch named RGB profiles (great for desktop shortcuts)")
+    psub = sprof.add_subparsers(dest="profile_action", required=True)
+    psub.add_parser("list", help="List saved profiles").set_defaults(func=cmd_profile)
+    psave = psub.add_parser("save", help="Save active config (or specified mode) as a named profile")
+    psave.add_argument("name", help="Profile name (e.g. Gaming, Night, Music)")
+    psave.add_argument("--preset", help="Optional static preset to save")
+    psave.add_argument("--animate", choices=list(ANIMATIONS.keys()), help="Optional live animation to save")
+    psave.add_argument("--reactive", choices=list(REACTIVE_MODES.keys()), help="Optional reactive mode to save")
+    psave.add_argument("--audio", choices=list(AUDIO_MODES.keys()), help="Optional audio mode to save")
+    psave.add_argument("--ambilight", choices=list(AMBILIGHT_MODES.keys()), help="Optional ambilight mode to save")
+    psave.add_argument("--palette", default="cyberpunk", help="Palette for live modes (default: cyberpunk)")
+    psave.add_argument("--speed", type=float, default=1.0, help="Animation/reactive speed (default: 1.0)")
+    psave.add_argument("--brightness", type=int, default=255, help="Brightness 0-255 (default: 255)")
+    psave.set_defaults(func=cmd_profile)
+    papply = psub.add_parser("apply", help="Apply a saved profile immediately")
+    papply.add_argument("name", help="Profile name")
+    papply.set_defaults(func=cmd_profile)
+    psub.add_parser("next", help="Switch to the next saved profile").set_defaults(func=cmd_profile)
+    psub.add_parser("prev", help="Switch to the previous saved profile").set_defaults(func=cmd_profile)
+    pdel = psub.add_parser("delete", help="Delete a saved profile")
+    pdel.add_argument("name", help="Profile name")
+    pdel.set_defaults(func=cmd_profile)
+
+    scfg = sub.add_parser("config", help="View or update persistent user settings (language, lock-screen off)")
+    scfg.add_argument("--lang", choices=["en", "tr"], help="UI language (en or tr)")
+    scfg.add_argument("--lock-off", choices=["on", "off"], help="Turn LEDs off while screen is locked (daemon)")
+    scfg.set_defaults(func=cmd_config)
 
     return p
 

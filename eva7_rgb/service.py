@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -14,6 +15,7 @@ from .ambilight import (
     ScreenAmbilightCapture,
     ScreenCaptureError,
 )
+from .profiles import load_settings
 from .audio import (
     AUDIO_MODES,
     AudioCaptureError,
@@ -142,6 +144,55 @@ def reload_service(cfg: Dict[str, Any]) -> bool:
     return False
 
 
+def reload_service_if_active() -> bool:
+    """Send SIGHUP to the background daemon if running (e.g. after settings change)."""
+    if is_service_active():
+        res = _run_systemctl("reload", SERVICE_NAME)
+        return res.returncode == 0
+    return False
+
+
+def apply_config_via_service_or_usb(cfg: Dict[str, Any]) -> str:
+    """Apply a profile/autostart config immediately.
+
+    - Live streaming modes (animate/reactive/audio/ambilight) always run via the
+      systemd --user daemon so the CLI command returns immediately.
+    - Static/hw modes reload the daemon if active, or write directly over USB.
+    Returns 'service' or 'usb'.
+    """
+    kind = cfg.get("kind", "preset")
+    is_live = kind in ("animate", "reactive", "audio", "ambilight")
+    if is_live or is_service_active():
+        if is_service_active():
+            reload_service(cfg)
+        else:
+            start_service(cfg)
+        return "service"
+
+    save_autostart_config(cfg)
+    brightness = max(0, min(255, int(cfg.get("brightness", 255))))
+    with Eva7Keyboard() as kb:
+        if kind == "hw":
+            mode_key = str(cfg.get("mode", "always-on")).lower()
+            mode_id = HW_MODES[mode_key]["id"] if mode_key in HW_MODES else int(mode_key)
+            color = parse_hex_color(str(cfg.get("color", "#00d4ff")))
+            kb.set_hw_mode(
+                mode_id=mode_id,
+                color=color,
+                brightness=brightness,
+                speed=int(cfg.get("speed", 4)),
+                direction=int(cfg.get("direction", 0)),
+                colorful=bool(cfg.get("colorful", False)),
+            )
+        else:
+            frame = _build_static_frame(cfg)
+            if cfg.get("save_flash"):
+                kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
+            else:
+                kb.stream_frame(frame, brightness=brightness)
+    return "usb"
+
+
 def enable_autostart(cfg: Dict[str, Any]) -> str:
     """Save startup config, install user unit, enable on login, and start/restart now."""
     save_autostart_config(cfg)
@@ -173,21 +224,6 @@ def _resolve_colors(raw_colors: List[str]) -> List[RGB]:
 
 def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
     kind = cfg.get("kind")
-    if kind == "reactive":
-        pal = cfg.get("palette") or ",".join(
-            c if isinstance(c, str) else rgb_to_hex(tuple(c)) for c in cfg.get("colors", [])
-        )
-        bg_pct = int(round(float(cfg.get("bg_level", 0.0)) * 100))
-        return (
-            f"Tuş Tepkili: {cfg.get('mode', 'ripple')} | palet={pal} | "
-            f"hız={cfg.get('speed', 1.0)} | arka_plan=%{bg_pct} | parlaklık={bright}"
-        )
-    if kind == "ambilight":
-        return (
-            f"Ekran Ambilight: {cfg.get('mode', 'full-screen')} | "
-            f"canlılık={cfg.get('saturation', 1.5)}x | yumuşatma={int(round(float(cfg.get('smoothing', 0.45)) * 100))}% | "
-            f"parlaklık={bright}"
-        )
     if kind == "preset":
         name = str(cfg.get("name", "cyberpunk")).lower()
         if name not in STATIC_PRESETS:
@@ -202,6 +238,121 @@ def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
         raw_map = cfg.get("keys", {})
         return {int(k): (int(v[0]), int(v[1]), int(v[2])) for k, v in raw_map.items()}
     return STATIC_PRESETS["cyberpunk"]["fn"]()
+
+
+class LockScreenWatcher:
+    """Watches freedesktop ScreenSaver ActiveChanged(bool) on session D-Bus (KDE/GNOME/etc.)."""
+
+    def __init__(self):
+        self._locked = False
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._loop = None
+
+    @property
+    def locked(self) -> bool:
+        return self._locked
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            from gi.repository import Gio, GLib
+        except Exception:
+            return
+        ctx = GLib.MainContext.new()
+        ctx.push_thread_default()
+        try:
+            conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            loop = GLib.MainLoop.new(ctx, False)
+            self._loop = loop
+
+            def _on_signal(_conn, _sender, _path, _iface, _sig, params):
+                try:
+                    val = bool(params.unpack()[0])
+                    self._locked = val
+                except Exception:
+                    pass
+
+            sub_id = conn.signal_subscribe(
+                None,
+                "org.freedesktop.ScreenSaver",
+                "ActiveChanged",
+                None,
+                None,
+                Gio.DBusSignalFlags.NONE,
+                _on_signal,
+            )
+            try:
+                res = conn.call_sync(
+                    "org.freedesktop.ScreenSaver",
+                    "/ScreenSaver",
+                    "org.freedesktop.ScreenSaver",
+                    "GetActive",
+                    None,
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    1500,
+                    None,
+                )
+                if res:
+                    self._locked = bool(res.unpack()[0])
+            except Exception:
+                pass
+
+            try:
+                loop.run()
+            finally:
+                conn.signal_unsubscribe(sub_id)
+        except Exception:
+            pass
+        finally:
+            self._loop = None
+            ctx.pop_thread_default()
+
+    def stop(self) -> None:
+        self._stop.set()
+        loop = self._loop
+        if loop is not None:
+            try:
+                loop.quit()
+            except Exception:
+                pass
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+        self._thread = None
+
+
+def apply_config_via_service_or_usb(cfg: Dict[str, Any]) -> str:
+    """Apply a saved profile config immediately (via systemd daemon for live modes, or direct USB)."""
+    kind = cfg.get("kind", "preset")
+    save_autostart_config(cfg)
+    if kind in ("animate", "audio", "reactive", "ambilight") or is_service_active():
+        start_service(cfg)
+        return "service"
+    brightness = int(cfg.get("brightness", 255))
+    with Eva7Keyboard() as kb:
+        if kind == "hw":
+            mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
+            mode_id = HW_MODES[mode_raw]["id"] if mode_raw in HW_MODES else (int(mode_raw) if mode_raw.isdigit() else 5)
+            kb.set_hw_mode(
+                mode_id=mode_id,
+                color=parse_hex_color(str(cfg.get("color", "#00d4ff"))),
+                brightness=brightness,
+                speed=int(cfg.get("speed", 4)),
+                direction=int(cfg.get("direction", 0)),
+                colorful=bool(cfg.get("colorful", False)),
+            )
+        else:
+            frame = _build_static_frame(cfg)
+            if cfg.get("save_flash"):
+                kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
+            else:
+                kb.stream_frame(frame, brightness=brightness)
+    return "usb"
 
 
 def run_daemon() -> int:
@@ -229,184 +380,203 @@ def run_daemon() -> int:
         "brightness": 255,
         "fps": 28,
     }
+    off_on_lock = bool(load_settings().get("off_on_lock", True))
+    lock_watcher = LockScreenWatcher()
+    lock_watcher.start()
 
-    while running:
-        if reload_flag:
-            reload_flag = False
-            loaded = load_autostart_config()
-            if loaded:
-                cfg = loaded
+    try:
+        while running:
+            if reload_flag:
+                reload_flag = False
+                loaded = load_autostart_config()
+                if loaded:
+                    cfg = loaded
+                off_on_lock = bool(load_settings().get("off_on_lock", True))
 
-        nodes = discover_nodes()
-        if not nodes.mi02:
-            # Keyboard not connected via USB yet (e.g. wireless mode or unplugged)
-            time.sleep(2.0)
-            continue
+            nodes = discover_nodes()
+            if not nodes.mi02:
+                time.sleep(2.0)
+                continue
 
-        kb = Eva7Keyboard()
-        try:
-            kb.open()
-            kind = cfg.get("kind", "animate")
-            brightness = int(cfg.get("brightness", 255))
-            print(f"[eva7-rgb daemon] applying: {format_autostart_summary(cfg)}", file=sys.stderr, flush=True)
-
-            if kind == "animate":
-                effect = str(cfg.get("effect", "wave"))
-                if effect not in ANIMATIONS:
-                    effect = "wave"
-                raw_cols = cfg.get("colors")
-                if raw_cols:
-                    palette = _resolve_colors(raw_cols)
-                else:
-                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
-                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
-                speed = float(cfg.get("speed", 1.0))
-                fps = max(1, min(60, int(cfg.get("fps", 28))))
-                interval = 1.0 / fps
-
-                engine = AnimationEngine(effect=effect, palette=palette, speed=speed)
-                kb.enter_streaming_mode()
-                t0 = time.monotonic()
-
-                while running and not reload_flag:
-                    tick = time.monotonic()
-                    frame = engine.render(tick - t0)
-                    kb.stream_frame(frame, brightness=brightness)
-                    elapsed = time.monotonic() - tick
-                    if elapsed < interval:
-                        time.sleep(interval - elapsed)
-
-            elif kind == "audio":
-                mode = str(cfg.get("mode", "spectrum"))
-                if mode not in AUDIO_MODES:
-                    mode = "spectrum"
-                source = str(cfg.get("source", "system"))
-                device = cfg.get("device")
-                raw_cols = cfg.get("colors")
-                if raw_cols:
-                    palette = _resolve_colors(raw_cols)
-                else:
-                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
-                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
-                sensitivity = float(cfg.get("sensitivity", 1.0))
-                fps = max(1, min(60, int(cfg.get("fps", 30))))
-                interval = 1.0 / fps
-
-                engine = AudioVisualizerEngine(mode=mode, palette=palette, sensitivity=sensitivity)
-                kb.enter_streaming_mode()
-                t0 = time.monotonic()
-
-                with PipeWireAudioCapture(source=source, device=device) as cap:
-                    while running and not reload_flag:
-                        if cap.error:
-                            raise AudioCaptureError(cap.error)
-                        tick = time.monotonic()
-                        frame = engine.render(cap.get_samples(), tick - t0)
-                        kb.stream_frame(frame, brightness=brightness)
-                        elapsed = time.monotonic() - tick
-                        if elapsed < interval:
-                            time.sleep(interval - elapsed)
-
-            elif kind == "reactive":
-                mode = str(cfg.get("mode", "ripple"))
-                if mode not in REACTIVE_MODES:
-                    mode = "ripple"
-                raw_cols = cfg.get("colors")
-                if raw_cols:
-                    palette = _resolve_colors(raw_cols)
-                else:
-                    pal_name = str(cfg.get("palette", "cyberpunk")).lower()
-                    palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
-                speed = float(cfg.get("speed", 1.0))
-                bg_level = float(cfg.get("bg_level", 0.0))
-                fps = max(1, min(60, int(cfg.get("fps", 30))))
-                interval = 1.0 / fps
-
-                engine = ReactiveEngine(mode=mode, palette=palette, speed=speed, bg_level=bg_level)
-                listener = HidKeyListener(on_key_down=engine.trigger)
-                kb.enter_streaming_mode()
-                listener.start()
+            if off_on_lock and lock_watcher.locked:
+                kb_off = Eva7Keyboard()
                 try:
-                    while running and not reload_flag:
-                        if listener.error:
-                            raise ReactiveInputError(listener.error)
+                    kb_off.open()
+                    kb_off.set_hw_mode(1, color=(0, 0, 0), brightness=0)
+                except (Eva7Error, OSError):
+                    pass
+                finally:
+                    kb_off.close()
+                while running and not reload_flag and off_on_lock and lock_watcher.locked:
+                    time.sleep(0.5)
+                continue
+
+            kb = Eva7Keyboard()
+            try:
+                kb.open()
+                kind = cfg.get("kind", "animate")
+                brightness = int(cfg.get("brightness", 255))
+                print(f"[eva7-rgb daemon] applying: {format_autostart_summary(cfg)}", file=sys.stderr, flush=True)
+
+                def should_pause_lock() -> bool:
+                    return off_on_lock and lock_watcher.locked
+
+                if kind == "animate":
+                    effect = str(cfg.get("effect", "wave"))
+                    if effect not in ANIMATIONS:
+                        effect = "wave"
+                    raw_cols = cfg.get("colors")
+                    if raw_cols:
+                        palette = _resolve_colors(raw_cols)
+                    else:
+                        pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                        palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                    speed = float(cfg.get("speed", 1.0))
+                    fps = max(1, min(60, int(cfg.get("fps", 28))))
+                    interval = 1.0 / fps
+
+                    engine = AnimationEngine(effect=effect, palette=palette, speed=speed)
+                    kb.enter_streaming_mode()
+                    t0 = time.monotonic()
+
+                    while running and not reload_flag and not should_pause_lock():
                         tick = time.monotonic()
-                        frame = engine.render(tick, held_leds=listener.held_leds)
+                        frame = engine.render(tick - t0)
                         kb.stream_frame(frame, brightness=brightness)
                         elapsed = time.monotonic() - tick
                         if elapsed < interval:
                             time.sleep(interval - elapsed)
-                finally:
-                    listener.stop()
 
-            elif kind == "ambilight":
-                mode = str(cfg.get("mode", "full-screen"))
-                if mode not in AMBILIGHT_MODES:
-                    mode = "full-screen"
-                saturation = float(cfg.get("saturation", 1.5))
-                smoothing = float(cfg.get("smoothing", 0.45))
-                fps = max(5, min(30, int(cfg.get("fps", 24))))
-                interval = 1.0 / fps
+                elif kind == "audio":
+                    mode = str(cfg.get("mode", "spectrum"))
+                    if mode not in AUDIO_MODES:
+                        mode = "spectrum"
+                    source = str(cfg.get("source", "system"))
+                    device = cfg.get("device")
+                    raw_cols = cfg.get("colors")
+                    if raw_cols:
+                        palette = _resolve_colors(raw_cols)
+                    else:
+                        pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                        palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                    sensitivity = float(cfg.get("sensitivity", 1.0))
+                    fps = max(1, min(60, int(cfg.get("fps", 30))))
+                    interval = 1.0 / fps
 
-                engine = AmbilightEngine(mode=mode, saturation=saturation, smoothing=smoothing)
-                with ScreenAmbilightCapture(fps=fps) as cap:
-                    entered = False
-                    while running and not reload_flag:
-                        if cap.error:
-                            raise ScreenCaptureError(cap.error)
-                        tick = time.monotonic()
-                        grid, has_frame = cap.get_grid()
-                        if has_frame:
-                            if not entered:
-                                kb.enter_streaming_mode()
-                                entered = True
-                            frame = engine.render(grid, has_frame=True)
+                    engine = AudioVisualizerEngine(mode=mode, palette=palette, sensitivity=sensitivity)
+                    kb.enter_streaming_mode()
+                    t0 = time.monotonic()
+
+                    with PipeWireAudioCapture(source=source, device=device) as cap:
+                        while running and not reload_flag and not should_pause_lock():
+                            if cap.error:
+                                raise AudioCaptureError(cap.error)
+                            tick = time.monotonic()
+                            frame = engine.render(cap.get_samples(), tick - t0)
                             kb.stream_frame(frame, brightness=brightness)
-                        elapsed = time.monotonic() - tick
-                        if elapsed < interval:
-                            time.sleep(interval - elapsed)
+                            elapsed = time.monotonic() - tick
+                            if elapsed < interval:
+                                time.sleep(interval - elapsed)
 
-            elif kind == "hw":
-                mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
-                if mode_raw in HW_MODES:
-                    mode_id = HW_MODES[mode_raw]["id"]
-                elif mode_raw.isdigit():
-                    mode_id = int(mode_raw)
+                elif kind == "reactive":
+                    mode = str(cfg.get("mode", "ripple"))
+                    if mode not in REACTIVE_MODES:
+                        mode = "ripple"
+                    raw_cols = cfg.get("colors")
+                    if raw_cols:
+                        palette = _resolve_colors(raw_cols)
+                    else:
+                        pal_name = str(cfg.get("palette", "cyberpunk")).lower()
+                        palette = list(PALETTES.get(pal_name, PALETTES["cyberpunk"]))
+                    speed = float(cfg.get("speed", 1.0))
+                    bg_level = float(cfg.get("bg_level", 0.0))
+                    fps = max(1, min(60, int(cfg.get("fps", 30))))
+                    interval = 1.0 / fps
+
+                    engine = ReactiveEngine(mode=mode, palette=palette, speed=speed, bg_level=bg_level)
+                    listener = HidKeyListener(on_key_down=engine.trigger)
+                    kb.enter_streaming_mode()
+                    listener.start()
+                    try:
+                        while running and not reload_flag and not should_pause_lock():
+                            if listener.error:
+                                raise ReactiveInputError(listener.error)
+                            tick = time.monotonic()
+                            frame = engine.render(tick, held_leds=listener.held_leds)
+                            kb.stream_frame(frame, brightness=brightness)
+                            elapsed = time.monotonic() - tick
+                            if elapsed < interval:
+                                time.sleep(interval - elapsed)
+                    finally:
+                        listener.stop()
+
+                elif kind == "ambilight":
+                    mode = str(cfg.get("mode", "full-screen"))
+                    if mode not in AMBILIGHT_MODES:
+                        mode = "full-screen"
+                    saturation = float(cfg.get("saturation", 1.5))
+                    smoothing = float(cfg.get("smoothing", 0.45))
+                    fps = max(5, min(30, int(cfg.get("fps", 24))))
+                    interval = 1.0 / fps
+
+                    engine = AmbilightEngine(mode=mode, saturation=saturation, smoothing=smoothing)
+                    with ScreenAmbilightCapture(fps=fps) as cap:
+                        entered = False
+                        while running and not reload_flag and not should_pause_lock():
+                            if cap.error:
+                                raise ScreenCaptureError(cap.error)
+                            tick = time.monotonic()
+                            grid, has_frame = cap.get_grid()
+                            if has_frame:
+                                if not entered:
+                                    kb.enter_streaming_mode()
+                                    entered = True
+                                frame = engine.render(grid, has_frame=True)
+                                kb.stream_frame(frame, brightness=brightness)
+                            elapsed = time.monotonic() - tick
+                            if elapsed < interval:
+                                time.sleep(interval - elapsed)
+
+                elif kind == "hw":
+                    mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
+                    if mode_raw in HW_MODES:
+                        mode_id = HW_MODES[mode_raw]["id"]
+                    elif mode_raw.isdigit():
+                        mode_id = int(mode_raw)
+                    else:
+                        mode_id = 5
+                    color = parse_hex_color(str(cfg.get("color", "#00d4ff")))
+                    kb.set_hw_mode(
+                        mode_id=mode_id,
+                        color=color,
+                        brightness=brightness,
+                        speed=int(cfg.get("speed", 4)),
+                        direction=int(cfg.get("direction", 0)),
+                        colorful=bool(cfg.get("colorful", False)),
+                    )
+                    while running and not reload_flag and not should_pause_lock():
+                        if not discover_nodes().mi02:
+                            break
+                        time.sleep(0.8)
+
                 else:
-                    mode_id = 5
-                color = parse_hex_color(str(cfg.get("color", "#00d4ff")))
-                kb.set_hw_mode(
-                    mode_id=mode_id,
-                    color=color,
-                    brightness=brightness,
-                    speed=int(cfg.get("speed", 4)),
-                    direction=int(cfg.get("direction", 0)),
-                    colorful=bool(cfg.get("colorful", False)),
-                )
-                # Keep watching for USB disconnect/replug or SIGHUP reload
-                while running and not reload_flag:
-                    if not discover_nodes().mi02:
-                        break
-                    time.sleep(2.0)
+                    frame = _build_static_frame(cfg)
+                    if cfg.get("save_flash"):
+                        kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
+                    else:
+                        kb.stream_frame(frame, brightness=brightness)
+                    while running and not reload_flag and not should_pause_lock():
+                        if not discover_nodes().mi02:
+                            break
+                        time.sleep(0.8)
 
-            else:
-                # Static frame: preset, gradient, or painter
-                frame = _build_static_frame(cfg)
-                if cfg.get("save_flash"):
-                    kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
-                else:
-                    kb.stream_frame(frame, brightness=brightness)
-                while running and not reload_flag:
-                    if not discover_nodes().mi02:
-                        break
-                    time.sleep(2.0)
-
-        except (Eva7Error, AudioCaptureError, ReactiveInputError, ScreenCaptureError, OSError) as exc:
-            # Keyboard unplugged or busy; wait and retry seamlessly
-            print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
-            time.sleep(2.0)
-        finally:
-            kb.close()
+            except (Eva7Error, AudioCaptureError, ReactiveInputError, ScreenCaptureError, OSError) as exc:
+                print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
+                time.sleep(2.0)
+            finally:
+                kb.close()
+    finally:
+        lock_watcher.stop()
 
     return 0
 

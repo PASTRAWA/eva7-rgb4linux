@@ -1,7 +1,13 @@
 """Unit tests for the GamePower EVA 7 Linux RGB driver (no hardware required)."""
 
 import math
+import os
+import tempfile
 import unittest
+from unittest import mock
+
+import eva7_rgb.profiles as profiles_mod
+from eva7_rgb.cli import build_parser
 
 from eva7_rgb.ambilight import (
     AMBILIGHT_MODES,
@@ -255,6 +261,77 @@ class TestM3Theme(unittest.TestCase):
         self.assertNotEqual(mid.primary, pal2.primary)
         self.assertEqual(lerp_m3_palette(pal, pal2, 0.0), pal)
         self.assertEqual(lerp_m3_palette(pal, pal2, 1.0), pal2)
+
+
+class TestProfilesAndI18n(unittest.TestCase):
+    def test_settings_and_profiles_crud_and_cycle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(profiles_mod, "CONFIG_DIR", tmp), \
+                 mock.patch.object(profiles_mod, "SETTINGS_PATH", os.path.join(tmp, "settings.json")), \
+                 mock.patch.object(profiles_mod, "PROFILES_PATH", os.path.join(tmp, "profiles.json")):
+                # Settings persistence & partial merge
+                profiles_mod.save_settings({"lang": "en", "off_on_lock": False})
+                s = profiles_mod.load_settings()
+                self.assertEqual(s["lang"], "en")
+                self.assertFalse(s["off_on_lock"])
+                profiles_mod.save_settings({"active_profile": "Gaming"})
+                s2 = profiles_mod.load_settings()
+                self.assertEqual(s2["lang"], "en")
+                self.assertFalse(s2["off_on_lock"])
+                self.assertEqual(s2["active_profile"], "Gaming")
+
+                # Named profiles upsert, ordering, cycling, delete
+                profiles_mod.upsert_profile("Gaming", {"kind": "preset", "name": "gamer-fps", "brightness": 255})
+                profiles_mod.upsert_profile("Night", {"kind": "animate", "effect": "aurora-curtain", "palette": "nord"})
+                profiles_mod.upsert_profile("Music", {"kind": "audio", "mode": "spectrum", "palette": "aurora"})
+
+                loaded = profiles_mod.load_profiles()
+                self.assertEqual(list(loaded.keys()), ["Gaming", "Night", "Music"])
+                self.assertEqual(profiles_mod.get_next_profile_name("Gaming", step=1), "Night")
+                self.assertEqual(profiles_mod.get_next_profile_name("Music", step=1), "Gaming")
+                self.assertEqual(profiles_mod.get_next_profile_name("Gaming", step=-1), "Music")
+                self.assertEqual(profiles_mod.get_next_profile_name("", step=1), "Gaming")
+
+                self.assertTrue(profiles_mod.delete_profile("Night"))
+                self.assertFalse(profiles_mod.delete_profile("NonExistent"))
+                self.assertEqual(list(profiles_mod.load_profiles().keys()), ["Gaming", "Music"])
+
+    def test_tr_en_translations_complete(self):
+        en_keys = set(profiles_mod.UI_STRINGS["en"].keys())
+        tr_keys = set(profiles_mod.UI_STRINGS["tr"].keys())
+        self.assertEqual(en_keys, tr_keys)
+
+        for key in STATIC_PRESETS:
+            self.assertIn(f"preset:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in ANIMATIONS:
+            self.assertIn(f"anim:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in REACTIVE_MODES:
+            self.assertIn(f"reactive:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in AUDIO_MODES:
+            self.assertIn(f"audio:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in AMBILIGHT_MODES:
+            self.assertIn(f"ambilight:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in HW_MODES:
+            self.assertIn(f"hw:{key}", profiles_mod.EN_MODE_LABELS)
+
+        self.assertEqual(profiles_mod.tr_text("en", "chk_lock_off"), "Off on Lock")
+        self.assertEqual(profiles_mod.tr_text("tr", "chk_lock_off"), "Kilitte Kapat")
+
+    def test_cli_profile_and_config_parser(self):
+        parser = build_parser()
+        args = parser.parse_args(["profile", "save", "Gaming", "--preset", "gamer-fps"])
+        self.assertEqual(args.command, "profile")
+        self.assertEqual(args.profile_action, "save")
+        self.assertEqual(args.name, "Gaming")
+        self.assertEqual(args.preset, "gamer-fps")
+
+        args_next = parser.parse_args(["profile", "next"])
+        self.assertEqual(args_next.profile_action, "next")
+
+        args_cfg = parser.parse_args(["config", "--lang", "en", "--lock-off", "on"])
+        self.assertEqual(args_cfg.command, "config")
+        self.assertEqual(args_cfg.lang, "en")
+        self.assertEqual(args_cfg.lock_off, "on")
 
 
 if __name__ == "__main__":
