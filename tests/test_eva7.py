@@ -79,6 +79,35 @@ class TestProtocolFraming(unittest.TestCase):
         ids = [m["id"] for m in HW_MODES.values()]
         self.assertEqual(len(ids), len(set(ids)))
 
+    def test_enter_streaming_wakes_hw_brightness_once(self):
+        from eva7_rgb.protocol import Eva7Keyboard
+
+        kb = Eva7Keyboard()
+        kb._fd_mi02 = 99
+        written = []
+        kb._write = lambda _fd, payload: written.append(bytes(payload))
+
+        # First call wakes hardware brightness (0x88 + 0x89 br=255) before 0xF0 0xF4 0x01
+        kb.enter_streaming_mode()
+        self.assertEqual(len(written), 3)
+        self.assertEqual(written[0][:3], bytes([0x88, 0x00, 0x01]))
+        self.assertEqual(written[1][0], 0x89)
+        self.assertEqual(written[1][6], 255)
+        self.assertEqual(written[2], bytes([0xF0, 0xF4, 0x01]))
+
+        # Second call (e.g. streaming watchdog keepalive) does NOT re-send 0x88/0x89
+        written.clear()
+        kb.enter_streaming_mode()
+        self.assertEqual(written, [bytes([0xF0, 0xF4, 0x01])])
+
+        # After setting brightness=0 (lock-screen off), next enter_streaming_mode wakes brightness again
+        kb.set_hw_mode(1, color=(0, 0, 0), brightness=0)
+        written.clear()
+        kb.enter_streaming_mode()
+        self.assertEqual(len(written), 3)
+        self.assertEqual(written[1][6], 255)
+        self.assertEqual(written[2], bytes([0xF0, 0xF4, 0x01]))
+
 
 class TestEffects(unittest.TestCase):
     def test_color_parsing_roundtrip(self):

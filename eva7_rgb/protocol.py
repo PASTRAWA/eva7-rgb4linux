@@ -71,8 +71,10 @@ def discover_nodes() -> DeviceNodes:
     )
     for sysfs in paths:
         try:
-            uevent = open(os.path.join(sysfs, "device", "uevent"), "r", encoding="utf-8", errors="ignore").read()
-            rd = open(os.path.join(sysfs, "device", "report_descriptor"), "rb").read(4)
+            with open(os.path.join(sysfs, "device", "uevent"), "r", encoding="utf-8", errors="ignore") as f:
+                uevent = f.read()
+            with open(os.path.join(sysfs, "device", "report_descriptor"), "rb") as f:
+                rd = f.read(4)
         except OSError:
             continue
 
@@ -128,6 +130,7 @@ class Eva7Keyboard:
         self._fd_mi02: Optional[int] = None
         self._fd_mi03: Optional[int] = None
         self._streaming_active: bool = False
+        self._hw_brightness_ready: bool = False
         self._last_stream_ts: float = 0.0
         # Reusable zero-allocation streaming buffers & dirty-frame cache
         self._frame_buf = bytearray(600)
@@ -170,6 +173,7 @@ class Eva7Keyboard:
                     pass
                 setattr(self, attr, None)
         self._streaming_active = False
+        self._hw_brightness_ready = False
         self._last_stream_ts = 0.0
         self._last_sent_buf = bytearray()
 
@@ -216,6 +220,7 @@ class Eva7Keyboard:
         """Select built-in lighting mode (0x88) and apply parameters (0x89)."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._hw_brightness_ready = False
         self._last_stream_ts = 0.0
         self._last_sent_buf = bytearray()
 
@@ -230,7 +235,9 @@ class Eva7Keyboard:
             | (_clamp(speed, 0, 5) & 0x0F)
         )
         r, g, b = (_clamp(c) for c in color)
-        self._write(fd, bytes([0x89, 0x00, flags, r, g, b, _clamp(brightness)]))
+        br = _clamp(brightness)
+        self._write(fd, bytes([0x89, 0x00, flags, r, g, b, br]))
+        self._hw_brightness_ready = br > 0
 
     def set_hw_params(
         self,
@@ -248,7 +255,9 @@ class Eva7Keyboard:
             | (_clamp(speed, 0, 5) & 0x0F)
         )
         r, g, b = (_clamp(c) for c in color)
-        self._write(fd, bytes([0x89, 0x00, flags, r, g, b, _clamp(brightness)]))
+        br = _clamp(brightness)
+        self._write(fd, bytes([0x89, 0x00, flags, r, g, b, br]))
+        self._hw_brightness_ready = br > 0
 
     # --- Persistent per-key RGB saved in onboard flash (Mode 11 + 0x8B) ---
 
@@ -261,6 +270,7 @@ class Eva7Keyboard:
         """Upload per-key RGB map to onboard memory (0x8B) and optionally activate Mode 11."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._hw_brightness_ready = False
         self._last_stream_ts = 0.0
         self._last_sent_buf = bytearray()
 
@@ -289,8 +299,16 @@ class Eva7Keyboard:
     # --- Real-time per-key RGB streaming (MI_02 0xF0 0xF4 0x01 + MI_03 0xF1) ---
 
     def enter_streaming_mode(self) -> None:
-        """Switch firmware into real-time direct per-key streaming mode."""
+        """Switch firmware into real-time direct per-key streaming mode.
+
+        Ensures hardware master brightness is awake (>0) once per session so
+        incoming 0xF1 frames light up immediately even after lock-screen off
+        (brightness=0) or USB suspend/resume.
+        """
         fd = self._ensure_mi02()
+        if not self._hw_brightness_ready:
+            self.set_hw_mode(1, color=(0, 0, 0), brightness=255)
+            time.sleep(0.03)
         self._write(fd, bytes([0xF0, 0xF4, 0x01]))
         self._streaming_active = True
         self._last_stream_ts = time.monotonic()
@@ -361,6 +379,7 @@ class Eva7Keyboard:
         """Reset keyboard lighting/config to factory defaults (FF FE AA FF)."""
         fd = self._ensure_mi02()
         self._streaming_active = False
+        self._hw_brightness_ready = False
         self._last_stream_ts = 0.0
         self._last_sent_buf = bytearray()
         self._write(fd, bytes([0xFF, 0xFE, 0xAA, 0xFF]))

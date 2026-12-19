@@ -241,10 +241,12 @@ def _build_static_frame(cfg: Dict[str, Any]) -> Dict[int, RGB]:
 
 
 class LockScreenWatcher:
-    """Watches freedesktop ScreenSaver ActiveChanged(bool) on session D-Bus (KDE/GNOME/etc.)."""
+    """Watches ScreenSaver ActiveChanged(bool) on session D-Bus and logind PrepareForSleep(bool) on system D-Bus."""
 
     def __init__(self):
         self._locked = False
+        self._sleeping = False
+        self._resume_gen = 0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._loop = None
@@ -252,6 +254,18 @@ class LockScreenWatcher:
     @property
     def locked(self) -> bool:
         return self._locked
+
+    @property
+    def sleeping(self) -> bool:
+        return self._sleeping
+
+    @property
+    def paused(self) -> bool:
+        return self._locked or self._sleeping
+
+    @property
+    def resume_gen(self) -> int:
+        return self._resume_gen
 
     def start(self) -> None:
         self._stop.clear()
@@ -265,48 +279,87 @@ class LockScreenWatcher:
             return
         ctx = GLib.MainContext.new()
         ctx.push_thread_default()
+        session_conn = None
+        session_sub = 0
+        system_conn = None
+        system_sub = 0
         try:
-            conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             loop = GLib.MainLoop.new(ctx, False)
             self._loop = loop
 
-            def _on_signal(_conn, _sender, _path, _iface, _sig, params):
+            # 1) Session D-Bus: Screen lock / unlock (KDE Plasma, GNOME, XFCE, etc.)
+            try:
+                session_conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+                def _on_lock_signal(_conn, _sender, _path, _iface, _sig, params):
+                    try:
+                        self._locked = bool(params.unpack()[0])
+                    except Exception:
+                        pass
+
+                session_sub = session_conn.signal_subscribe(
+                    None,
+                    "org.freedesktop.ScreenSaver",
+                    "ActiveChanged",
+                    None,
+                    None,
+                    Gio.DBusSignalFlags.NONE,
+                    _on_lock_signal,
+                )
                 try:
-                    val = bool(params.unpack()[0])
-                    self._locked = val
+                    res = session_conn.call_sync(
+                        "org.freedesktop.ScreenSaver",
+                        "/ScreenSaver",
+                        "org.freedesktop.ScreenSaver",
+                        "GetActive",
+                        None,
+                        None,
+                        Gio.DBusCallFlags.NONE,
+                        1500,
+                        None,
+                    )
+                    if res:
+                        self._locked = bool(res.unpack()[0])
                 except Exception:
                     pass
-
-            sub_id = conn.signal_subscribe(
-                None,
-                "org.freedesktop.ScreenSaver",
-                "ActiveChanged",
-                None,
-                None,
-                Gio.DBusSignalFlags.NONE,
-                _on_signal,
-            )
-            try:
-                res = conn.call_sync(
-                    "org.freedesktop.ScreenSaver",
-                    "/ScreenSaver",
-                    "org.freedesktop.ScreenSaver",
-                    "GetActive",
-                    None,
-                    None,
-                    Gio.DBusCallFlags.NONE,
-                    1500,
-                    None,
-                )
-                if res:
-                    self._locked = bool(res.unpack()[0])
             except Exception:
-                pass
+                session_conn = None
+
+            # 2) System D-Bus: Suspend / hibernate & resume (systemd-logind)
+            try:
+                system_conn = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+                def _on_sleep_signal(_conn, _sender, _path, _iface, _sig, params):
+                    try:
+                        going_to_sleep = bool(params.unpack()[0])
+                        self._sleeping = going_to_sleep
+                        if not going_to_sleep:
+                            self._resume_gen += 1
+                    except Exception:
+                        pass
+
+                system_sub = system_conn.signal_subscribe(
+                    "org.freedesktop.login1",
+                    "org.freedesktop.login1.Manager",
+                    "PrepareForSleep",
+                    "/org/freedesktop/login1",
+                    None,
+                    Gio.DBusSignalFlags.NONE,
+                    _on_sleep_signal,
+                )
+            except Exception:
+                system_conn = None
+
+            if session_conn is None and system_conn is None:
+                return
 
             try:
                 loop.run()
             finally:
-                conn.signal_unsubscribe(sub_id)
+                if session_conn is not None and session_sub:
+                    session_conn.signal_unsubscribe(session_sub)
+                if system_conn is not None and system_sub:
+                    system_conn.signal_unsubscribe(system_sub)
         except Exception:
             pass
         finally:
@@ -324,35 +377,6 @@ class LockScreenWatcher:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=0.5)
         self._thread = None
-
-
-def apply_config_via_service_or_usb(cfg: Dict[str, Any]) -> str:
-    """Apply a saved profile config immediately (via systemd daemon for live modes, or direct USB)."""
-    kind = cfg.get("kind", "preset")
-    save_autostart_config(cfg)
-    if kind in ("animate", "audio", "reactive", "ambilight") or is_service_active():
-        start_service(cfg)
-        return "service"
-    brightness = int(cfg.get("brightness", 255))
-    with Eva7Keyboard() as kb:
-        if kind == "hw":
-            mode_raw = str(cfg.get("mode", "rotating-storm")).lower()
-            mode_id = HW_MODES[mode_raw]["id"] if mode_raw in HW_MODES else (int(mode_raw) if mode_raw.isdigit() else 5)
-            kb.set_hw_mode(
-                mode_id=mode_id,
-                color=parse_hex_color(str(cfg.get("color", "#00d4ff"))),
-                brightness=brightness,
-                speed=int(cfg.get("speed", 4)),
-                direction=int(cfg.get("direction", 0)),
-                colorful=bool(cfg.get("colorful", False)),
-            )
-        else:
-            frame = _build_static_frame(cfg)
-            if cfg.get("save_flash"):
-                kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
-            else:
-                kb.stream_frame(frame, brightness=brightness)
-    return "usb"
 
 
 def run_daemon() -> int:
@@ -383,6 +407,10 @@ def run_daemon() -> int:
     off_on_lock = bool(load_settings().get("off_on_lock", True))
     lock_watcher = LockScreenWatcher()
     lock_watcher.start()
+    seen_resume_gen = lock_watcher.resume_gen
+
+    def _should_pause_now() -> bool:
+        return lock_watcher.sleeping or (off_on_lock and lock_watcher.paused)
 
     try:
         while running:
@@ -393,12 +421,19 @@ def run_daemon() -> int:
                     cfg = loaded
                 off_on_lock = bool(load_settings().get("off_on_lock", True))
 
+            if lock_watcher.resume_gen != seen_resume_gen:
+                seen_resume_gen = lock_watcher.resume_gen
+                # Allow USB HID hub a short moment to re-enumerate cleanly after system resume
+                time.sleep(0.6)
+
             nodes = discover_nodes()
             if not nodes.mi02:
                 time.sleep(2.0)
                 continue
 
-            if off_on_lock and lock_watcher.locked:
+            if _should_pause_now():
+                was_sleeping = lock_watcher.sleeping
+                print("[eva7-rgb daemon] paused (lock/sleep) — LEDs off", file=sys.stderr, flush=True)
                 kb_off = Eva7Keyboard()
                 try:
                     kb_off.open()
@@ -407,8 +442,15 @@ def run_daemon() -> int:
                     pass
                 finally:
                     kb_off.close()
-                while running and not reload_flag and off_on_lock and lock_watcher.locked:
-                    time.sleep(0.5)
+                while running and not reload_flag and _should_pause_now():
+                    if lock_watcher.sleeping:
+                        was_sleeping = True
+                    time.sleep(0.35)
+                if running and not reload_flag:
+                    seen_resume_gen = lock_watcher.resume_gen
+                    if was_sleeping:
+                        time.sleep(0.6)
+                    print("[eva7-rgb daemon] resumed — restoring lighting", file=sys.stderr, flush=True)
                 continue
 
             kb = Eva7Keyboard()
@@ -419,7 +461,7 @@ def run_daemon() -> int:
                 print(f"[eva7-rgb daemon] applying: {format_autostart_summary(cfg)}", file=sys.stderr, flush=True)
 
                 def should_pause_lock() -> bool:
-                    return off_on_lock and lock_watcher.locked
+                    return _should_pause_now() or (lock_watcher.resume_gen != seen_resume_gen)
 
                 if kind == "animate":
                     effect = str(cfg.get("effect", "wave"))
