@@ -746,10 +746,11 @@ def cmd_notify(args: argparse.Namespace) -> int:
 
 def cmd_gui(args: argparse.Namespace) -> int:
     backend = getattr(args, "backend", "auto")
+    start_minimized = bool(getattr(args, "tray", False))
     if backend in ("auto", "qt"):
         try:
             from .gui_qt import run_gui as run_qt_gui
-            run_qt_gui()
+            run_qt_gui(start_minimized=start_minimized)
             return 0
         except ImportError:
             if backend == "qt":
@@ -769,8 +770,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Klavye bağlantı ve hidraw izin durumunu göster").set_defaults(func=cmd_status)
     sub.add_parser("list", help="Tüm hazır renk kombinasyonlarını, animasyonları ve modları listele").set_defaults(func=cmd_list)
-    sgui = sub.add_parser("gui", help="Grafik arayüzü başlat (Material 3 PySide6, yoksa GTK3)")
-    sgui.add_argument("--backend", choices=["auto", "qt", "gtk"], default="auto", help="Arayüz motoru (varsayılan: auto)")
+    sgui = sub.add_parser("gui", help="Launch Material Design 3 GUI (PySide6, with GTK3 fallback)")
+    sgui.add_argument("--backend", choices=["auto", "qt", "gtk"], default="auto", help="UI backend (default: auto)")
+    sgui.add_argument("--tray", "--minimized", dest="tray", action="store_true", help="Start minimized directly to the system tray")
     sgui.set_defaults(func=cmd_gui)
     sub.add_parser("daemon", help="Otomatik başlatma arka plan servisini çalıştır (systemd kullanır)").set_defaults(func=cmd_daemon)
     sub.add_parser("reset", help="Klavyeyi fabrika aydınlatma ayarlarına sıfırla").set_defaults(func=cmd_reset)

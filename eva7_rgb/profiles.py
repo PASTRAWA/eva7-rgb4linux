@@ -34,6 +34,7 @@ def load_settings() -> Dict[str, Any]:
         "notify_style": "edge-pulse",
         "notify_color": "#00e5ff",
         "notify_app_colors": True,
+        "minimize_to_tray": True,
     }
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
@@ -53,6 +54,8 @@ def load_settings() -> Dict[str, Any]:
                 defaults["notify_color"] = raw["notify_color"].lower()
             if "notify_app_colors" in raw:
                 defaults["notify_app_colors"] = bool(raw["notify_app_colors"])
+            if "minimize_to_tray" in raw:
+                defaults["minimize_to_tray"] = bool(raw["minimize_to_tray"])
     except (OSError, json.JSONDecodeError):
         pass
     return defaults
@@ -77,6 +80,7 @@ def save_settings(settings: Dict[str, Any]) -> str:
         "notify_style": style,
         "notify_color": color,
         "notify_app_colors": bool(merged.get("notify_app_colors", True)),
+        "minimize_to_tray": bool(merged.get("minimize_to_tray", True)),
     }
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(clean, f, indent=2, ensure_ascii=False)
@@ -242,6 +246,19 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "msg_notify_on": "Desktop notification flash enabled.",
         "msg_notify_off": "Desktop notification flash disabled.",
         "msg_notify_test": "Previewing notification flash ({label})...",
+        "tray_open": "Open RGB Studio",
+        "tray_hide": "Hide to Tray",
+        "tray_profiles": "Profiles",
+        "tray_no_profiles": "(No saved profiles)",
+        "tray_brightness": "Brightness",
+        "tray_br_off": "Off (0%)",
+        "tray_quick_modes": "Quick Modes",
+        "tray_notify": "Notification Flash",
+        "tray_lock_off": "Off on Lock",
+        "tray_close_to_tray": "Minimize to Tray on Close",
+        "tray_quit": "Quit",
+        "tray_minimized_title": "EVA 7 RGB Studio",
+        "tray_minimized_body": "Still running in the system tray. Right-click the icon for quick controls.",
     },
     "tr": {
         "nav_presets": "Kombinasyon",
@@ -349,6 +366,19 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "msg_notify_on": "Masaüstü bildirim ışığı etkinleştirildi.",
         "msg_notify_off": "Masaüstü bildirim ışığı kapatıldı.",
         "msg_notify_test": "Bildirim ışığı test ediliyor ({label})...",
+        "tray_open": "RGB Studio'yu Aç",
+        "tray_hide": "Tepsiye Gizle",
+        "tray_profiles": "Profiller",
+        "tray_no_profiles": "(Kayıtlı profil yok)",
+        "tray_brightness": "Parlaklık",
+        "tray_br_off": "Kapalı (%0)",
+        "tray_quick_modes": "Hızlı Modlar",
+        "tray_notify": "Bildirim Işığı",
+        "tray_lock_off": "Kilitte Kapat",
+        "tray_close_to_tray": "Kapatınca Tepsiye Küçült",
+        "tray_quit": "Çıkış",
+        "tray_minimized_title": "EVA 7 RGB Studio",
+        "tray_minimized_body": "Sistem tepsisinde çalışmaya devam ediyor. Hızlı menü için ikona sağ tıkla.",
     },
 }
 

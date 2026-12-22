@@ -11,10 +11,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import (
+    QAction,
     QBrush,
     QColor,
     QFont,
     QFontDatabase,
+    QIcon,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -34,11 +36,13 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QStackedWidget,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -115,6 +119,55 @@ def _preset_preview_colors(key: str) -> List[RGB]:
         "stealth-red": [(50, 0, 8), (150, 0, 15), (255, 20, 20)],
     }
     return list(mapping.get(key, [(255, 0, 128), (0, 240, 255)]))
+
+
+def make_eva7_icon(accent: RGB = (140, 195, 255)) -> QIcon:
+    """Render a crisp 64x64 vector mechanical keycap icon with glowing RGB accent."""
+    size = 64
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    r, g, b = accent
+    glow = QColor(r, g, b, 90)
+    rim = QColor(r, g, b, 245)
+
+    # Outer RGB underglow halo
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(glow)
+    p.drawRoundedRect(QRectF(3, 3, 58, 58), 13, 13)
+
+    # Machined matte-dark mechanical keycap outer bevel
+    body_grad = QLinearGradient(0, 6, 0, 58)
+    body_grad.setColorAt(0.0, QColor("#343844"))
+    body_grad.setColorAt(0.25, QColor("#20232b"))
+    body_grad.setColorAt(1.0, QColor("#12141a"))
+    p.setBrush(QBrush(body_grad))
+    p.setPen(QPen(rim, 2.6))
+    p.drawRoundedRect(QRectF(7, 7, 50, 50), 10, 10)
+
+    # Sculpted inner keycap top face
+    face_grad = QLinearGradient(0, 12, 0, 50)
+    face_grad.setColorAt(0.0, QColor("#1b1e25"))
+    face_grad.setColorAt(1.0, QColor("#252933"))
+    p.setBrush(QBrush(face_grad))
+    p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+    p.drawRoundedRect(QRectF(13, 12, 38, 36), 6, 6)
+
+    # Shine-through "E7" legend
+    f = QFont("Sans Serif")
+    f.setPixelSize(21)
+    f.setWeight(QFont.Weight.Bold)
+    p.setFont(f)
+    lr = min(255, int(r * 0.72 + 255 * 0.28))
+    lg = min(255, int(g * 0.72 + 255 * 0.28))
+    lb = min(255, int(b * 0.72 + 255 * 0.28))
+    p.setPen(QColor(lr, lg, lb))
+    p.drawText(QRectF(13, 12, 38, 36), Qt.AlignmentFlag.AlignCenter, "E7")
+
+    p.end()
+    return QIcon(pm)
 
 
 class WorkerSignals(QObject):
@@ -1143,6 +1196,12 @@ class Eva7MaterialWindow(QMainWindow):
         self._lang: str = self._settings.get("lang", "en")
         self._off_on_lock: bool = bool(self._settings.get("off_on_lock", True))
         self._active_profile: str = str(self._settings.get("active_profile") or "")
+        self._minimize_to_tray: bool = bool(self._settings.get("minimize_to_tray", True))
+        self._force_quit: bool = False
+        self._tray_hint_shown: bool = False
+        self._suppress_notify_until: float = 0.0
+        self._tray_icon: Optional[QSystemTrayIcon] = None
+        self._tray_menu: Optional[QMenu] = None
         self._notify_enabled: bool = bool(self._settings.get("notify_enabled", True))
         self._notify_style: str = str(self._settings.get("notify_style", "edge-pulse"))
         self._notify_app_colors: bool = bool(self._settings.get("notify_app_colors", True))
@@ -1179,6 +1238,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._notify_style_chips: Dict[str, QPushButton] = {}
 
         self._build_ui()
+        self._setup_tray()
         self._retranslate_ui()
         self._refresh_profile_combo(select_name=self._active_profile)
         self._apply_dynamic_theme(PALETTES["cyberpunk"], force=True)
@@ -1237,6 +1297,7 @@ class Eva7MaterialWindow(QMainWindow):
         if not force and dh < 0.012:
             return
         target = build_m3_dark_palette(new_hue)
+        self._update_app_icon(target.primary_rgb)
         if force or not self.isVisible():
             self._m3_timer.stop()
             self._m3_from = target
@@ -2138,6 +2199,164 @@ class Eva7MaterialWindow(QMainWindow):
         lay.addWidget(tcard)
         return page
 
+    # --- System Tray Icon & Quick Context Menu ---
+
+    def _update_app_icon(self, accent: RGB) -> None:
+        icon = make_eva7_icon(accent)
+        self.setWindowIcon(icon)
+        if self._tray_icon is not None:
+            self._tray_icon.setIcon(icon)
+
+    def _setup_tray(self) -> None:
+        icon = make_eva7_icon(self._m3.primary_rgb)
+        self.setWindowIcon(icon)
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("GamePower EVA 7 — RGB Studio")
+        menu = QMenu(self)
+        menu.aboutToShow.connect(self._populate_tray_menu)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self._tray_icon = tray
+        self._tray_menu = menu
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_window_visibility()
+
+    def _toggle_window_visibility(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _on_tray_brightness(self, val: int) -> None:
+        self.bright_slider.setValue(val)
+
+    def _on_tray_close_to_tray_toggled(self, checked: bool) -> None:
+        self._minimize_to_tray = bool(checked)
+        save_settings({"minimize_to_tray": self._minimize_to_tray})
+
+    def _on_tray_profile_triggered(self, name: str) -> None:
+        profiles = load_profiles()
+        cfg = profiles.get(name)
+        if not cfg:
+            return
+        self._active_profile = name
+        save_settings({"active_profile": name})
+        self._refresh_profile_combo(select_name=name)
+        self._apply_config(cfg, activate=True)
+        self._set_message(self._t("msg_prof_applied", name=name))
+
+    def _on_tray_quit(self) -> None:
+        self._force_quit = True
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _populate_tray_menu(self) -> None:
+        menu = self._tray_menu
+        if menu is None:
+            return
+        menu.clear()
+
+        # 1) Show / Hide main window
+        is_shown = self.isVisible() and not self.isMinimized()
+        act_toggle = QAction(self._t("tray_hide" if is_shown else "tray_open"), menu)
+        f = act_toggle.font()
+        f.setBold(True)
+        act_toggle.setFont(f)
+        act_toggle.triggered.connect(self._toggle_window_visibility)
+        menu.addAction(act_toggle)
+        menu.addSeparator()
+
+        # 2) Profiles submenu
+        prof_menu = menu.addMenu(self._t("tray_profiles"))
+        profiles = load_profiles()
+        if not profiles:
+            empty_act = QAction(self._t("tray_no_profiles"), prof_menu)
+            empty_act.setEnabled(False)
+            prof_menu.addAction(empty_act)
+        else:
+            for pname in profiles.keys():
+                pa = QAction(pname, prof_menu)
+                pa.setCheckable(True)
+                pa.setChecked(pname == self._active_profile)
+                pa.triggered.connect(lambda _c=False, n=pname: self._on_tray_profile_triggered(n))
+                prof_menu.addAction(pa)
+
+        # 3) Brightness submenu
+        br_menu = menu.addMenu(self._t("tray_brightness"))
+        cur_pct = int(round(self.brightness * 100 / 255))
+        for pct, raw in ((0, 0), (25, 64), (50, 128), (75, 191), (100, 255)):
+            lbl = self._t("tray_br_off") if pct == 0 else self._fmt_pct(pct)
+            ba = QAction(lbl, br_menu)
+            ba.setCheckable(True)
+            ba.setChecked(abs(cur_pct - pct) <= 12)
+            ba.triggered.connect(lambda _c=False, v=raw: self._on_tray_brightness(v))
+            br_menu.addAction(ba)
+
+        # 4) Quick Modes submenu
+        qm = menu.addMenu(self._t("tray_quick_modes"))
+        quick_items = [
+            (tr_mode_label(self._lang, "preset", "cyberpunk", STATIC_PRESETS["cyberpunk"]["label"]),
+             lambda: (self._select_page(0), self._on_preset_clicked("cyberpunk"))),
+            (tr_mode_label(self._lang, "anim", "lava-lamp", ANIMATIONS["lava-lamp"]["label"]),
+             lambda: (self._select_page(1), self._on_anim_mode_picked("lava-lamp"))),
+            (tr_mode_label(self._lang, "reactive", "ripple", REACTIVE_MODES["ripple"]["label"]),
+             lambda: (self._select_page(2), self._on_reactive_mode_picked("ripple"))),
+            (tr_mode_label(self._lang, "audio", "spectrum", AUDIO_MODES["spectrum"]["label"]),
+             lambda: (self._select_page(3), self._on_audio_mode_picked("spectrum"))),
+            (tr_mode_label(self._lang, "ambilight", "full-screen", AMBILIGHT_MODES["full-screen"]["label"]),
+             lambda: (self._select_page(4), self._on_ambi_mode_picked("full-screen"))),
+        ]
+        for qlbl, qfn in quick_items:
+            qa = QAction(qlbl, qm)
+            qa.triggered.connect(lambda _c=False, fn=qfn: fn())
+            qm.addAction(qa)
+        qm.addSeparator()
+        qstop = QAction(self._t("btn_stop"), qm)
+        qstop.triggered.connect(self._on_stop_live_clicked)
+        qm.addAction(qstop)
+
+        menu.addSeparator()
+
+        # 5) Live feature toggles
+        act_notif = QAction(self._t("tray_notify"), menu)
+        act_notif.setCheckable(True)
+        act_notif.setChecked(self._notify_enabled)
+        act_notif.triggered.connect(lambda checked: self.notify_enable_chk.setChecked(checked))
+        menu.addAction(act_notif)
+
+        act_lock = QAction(self._t("tray_lock_off"), menu)
+        act_lock.setCheckable(True)
+        act_lock.setChecked(self._off_on_lock)
+        act_lock.triggered.connect(lambda checked: self.lock_off_chk.setChecked(checked))
+        menu.addAction(act_lock)
+
+        act_min = QAction(self._t("tray_close_to_tray"), menu)
+        act_min.setCheckable(True)
+        act_min.setChecked(self._minimize_to_tray)
+        act_min.triggered.connect(self._on_tray_close_to_tray_toggled)
+        menu.addAction(act_min)
+
+        menu.addSeparator()
+
+        # 6) Quit
+        act_quit = QAction(self._t("tray_quit"), menu)
+        act_quit.triggered.connect(self._on_tray_quit)
+        menu.addAction(act_quit)
+
     # --- Live i18n (EN / TR), Lock-Screen Toggle & Named Profiles ---
 
     def _on_toggle_language(self) -> None:
@@ -2180,7 +2399,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._trigger_notify_preview("", 1, rgb_to_hex(color))
 
     def _on_desktop_notify_in_gui(self, app_name: str, urgency: int) -> None:
-        if not self._notify_enabled:
+        if not self._notify_enabled or time.monotonic() < self._suppress_notify_until:
             return
         self._notif_overlay.style = self._notify_style
         self._notif_overlay.default_color = self._notify_color
@@ -3449,6 +3668,25 @@ class Eva7MaterialWindow(QMainWindow):
                     self.canvas.set_frame(self.current_frame)
 
     def closeEvent(self, event) -> None:
+        if (
+            not self._force_quit
+            and self._minimize_to_tray
+            and self._tray_icon is not None
+            and self._tray_icon.isVisible()
+        ):
+            event.ignore()
+            self.hide()
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self._suppress_notify_until = time.monotonic() + 2.0
+                self._tray_icon.showMessage(
+                    self._t("tray_minimized_title"),
+                    self._t("tray_minimized_body"),
+                    QSystemTrayIcon.MessageIcon.NoIcon,
+                    3000,
+                )
+            return
+
         was_live = (
             self._active_kind in ("anim", "reactive", "audio", "ambilight")
             and self._anim_thread is not None
@@ -3459,6 +3697,8 @@ class Eva7MaterialWindow(QMainWindow):
         self._stop_live_worker()
         if hasattr(self, "_notif_watcher"):
             self._notif_watcher.stop()
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
         with self._hw_lock:
             self.kb.close()
 
@@ -3471,10 +3711,15 @@ class Eva7MaterialWindow(QMainWindow):
         super().closeEvent(event)
 
 
-def run_gui() -> None:
+def run_gui(start_minimized: bool = False) -> None:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("GamePower EVA 7 RGB Studio")
     win = Eva7MaterialWindow()
-    win.show()
+    if win._tray_icon is not None:
+        app.setQuitOnLastWindowClosed(False)
+    if start_minimized and win._tray_icon is not None:
+        win.hide()
+    else:
+        win.show()
     app.exec()

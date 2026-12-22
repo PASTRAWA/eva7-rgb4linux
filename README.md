@@ -39,6 +39,7 @@
 | Wayland Screen Ambilight (`XDG Portal` + `PipeWire`, 4 Modes) | ❌ | ✅ |
 | Named Profiles & Desktop-Shortcut Profile Cycling (`next` / `prev`) | ❌ | ✅ |
 | Desktop Notification Flash (`org.freedesktop.Notifications` Overlay, App-Colored) | ❌ | ✅ |
+| System Tray Quick Menu (Profiles, Brightness, Quick Modes, Close-to-Tray) | ❌ | ✅ |
 | Lock-Screen & Suspend Auto-Off (`ScreenSaver` + `login1`) | ❌ | ✅ |
 | Material Design 3 + Smooth Dynamic Material You GUI (`EN / TR`, PySide6 + GTK3) | ❌ | ✅ |
 | Seamless `systemd --user` Hotplug Autostart Daemon | ❌ | ✅ |
@@ -55,7 +56,8 @@
 - **PipeWire Sound & Music Visualizer (`audio`)** — 5 FFT modes (`spectrum` 17-band EQ, `center-bars`, `bass-pulse`, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`).
 - **Wayland Screen Ambilight (`ambilight`)** — native XDG Desktop Portal ScreenCast (`PipeWire` + GStreamer `24×12` stream with persistent `restore_token`; X11 `ffmpeg` & KDE `spectacle` fallbacks) in 4 modes (`full-screen`, `bottom-edge`, `edge-glow`, `dominant`).
 - **Named Profiles & Shortcut Cycling (`profile`)** — save any lighting setup (presets, gradients, custom per-key paint maps, animations, reactive, audio, ambilight, or hardware modes) under a name and switch instantly from the GUI or bind `eva7-rgb profile next` to a KDE / GNOME / Hyprland shortcut.
-- **Desktop Notification Flash (`notify`)** — passively monitors `org.freedesktop.Notifications` over D-Bus (`BecomeMonitor`, zero interference with KDE/GNOME/dunst) and smoothly blends a 2-second glow (`edge-pulse`, `top-bar`, `full-pulse`, or `ripple`) over your active animation or static theme, with smart app-aware colors (Discord, Telegram, WhatsApp, Steam, Spotify, Mail, Critical red) while filtering out volume/brightness OSD popups.
+- **Desktop Notification Flash (`notify`)** — passively monitors `org.freedesktop.Notifications` over D-Bus (`BecomeMonitor`, zero interference with KDE/GNOME/dunst) and smoothly blends a 2.6-second glow (`edge-pulse`, `top-bar`, `full-pulse`, or `ripple`) with background ducking over your active animation or static theme, featuring smart app-aware colors (Discord, Telegram, WhatsApp, Steam, Spotify, Mail, Critical red) while filtering out volume/brightness OSD popups.
+- **System Tray Icon & Quick Menu (`--tray`)** — dynamic RGB-accented EVA 7 tray icon for KDE Plasma / GNOME / Waybar; left-click toggles the window, right-click switches profiles, brightness (`0–100%`), quick modes, notification flash, and lock-screen auto-off without opening the main window.
 - **Lock-Screen & Suspend Auto-Off (`off_on_lock`)** — the `systemd --user` daemon listens to `org.freedesktop.ScreenSaver` and `systemd-logind` (`PrepareForSleep`), turning keyboard LEDs off while locked or sleeping and restoring hardware brightness + lighting automatically upon unlock/resume.
 - **Persistent Onboard Flash (`--save`)** — writes static per-key layouts to keyboard onboard flash (`0x8B` + Mode 11) so they persist across reboots and 2.4 GHz / Bluetooth use.
 - **Hotplug-Resilient `systemd --user` Daemon** — closing the GUI seamlessly hands off any running live mode to `eva7-rgb.service`, and auto-resumes when replugging USB.
@@ -113,6 +115,8 @@ sudo ./uninstall.sh   # if installed via install.sh
 ### Launch the Material 3 GUI
 ```bash
 eva7-rgb gui
+# Start minimized directly in the system tray:
+eva7-rgb gui --tray
 # Force specific backend if needed:
 eva7-rgb gui --backend qt   # PySide6 Material Design 3
 eva7-rgb gui --backend gtk  # GTK 3 fallback

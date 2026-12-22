@@ -310,11 +310,12 @@ class TestProfilesAndI18n(unittest.TestCase):
                 s = profiles_mod.load_settings()
                 self.assertEqual(s["lang"], "en")
                 self.assertFalse(s["off_on_lock"])
-                profiles_mod.save_settings({"active_profile": "Gaming"})
+                profiles_mod.save_settings({"active_profile": "Gaming", "minimize_to_tray": False})
                 s2 = profiles_mod.load_settings()
                 self.assertEqual(s2["lang"], "en")
                 self.assertFalse(s2["off_on_lock"])
                 self.assertEqual(s2["active_profile"], "Gaming")
+                self.assertFalse(s2["minimize_to_tray"])
 
                 # Named profiles upsert, ordering, cycling, delete
                 profiles_mod.upsert_profile("Gaming", {"kind": "preset", "name": "gamer-fps", "brightness": 255})
@@ -378,6 +379,10 @@ class TestProfilesAndI18n(unittest.TestCase):
         self.assertEqual(args_not.app, "Telegram")
         self.assertEqual(args_not.urgency, 2)
         self.assertTrue(args_not.direct)
+
+        args_gui = parser.parse_args(["gui", "--tray"])
+        self.assertEqual(args_gui.command, "gui")
+        self.assertTrue(args_gui.tray)
 
 
 class TestNotificationFlash(unittest.TestCase):

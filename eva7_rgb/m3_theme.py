@@ -412,4 +412,29 @@ QLineEdit {{
 QLineEdit:focus {{
     border-color: {p.primary};
 }}
+
+/* M3 Context / System Tray Menu */
+QMenu {{
+    background-color: {p.surface_container_high};
+    color: {p.on_surface};
+    border: 1px solid {p.outline_variant};
+    border-radius: 12px;
+    padding: 6px;
+}}
+QMenu::item {{
+    padding: 6px 22px 6px 14px;
+    border-radius: 8px;
+}}
+QMenu::item:selected {{
+    background-color: {p.secondary_container};
+    color: {p.on_secondary_container};
+}}
+QMenu::item:disabled {{
+    color: {p.outline};
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {p.outline_variant};
+    margin: 5px 8px;
+}}
 """
