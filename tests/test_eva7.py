@@ -395,9 +395,10 @@ class TestNotificationFlash(unittest.TestCase):
         self.assertEqual(resolve_notification_color("Discord", urgency=1, default_color=(10, 20, 30), use_app_colors=False), (10, 20, 30))
 
     def test_osd_filtering(self):
-        self.assertTrue(is_osd_notification("plasma_workspace", "Volume", {}))
+        self.assertTrue(is_osd_notification("org.kde.plasma.volume", "Volume", {}))
         self.assertTrue(is_osd_notification("kded", "Brightness", {"x-kde-show-osd": True}))
         self.assertTrue(is_osd_notification("notify-send", "Vol", {"value": 65}))
+        self.assertFalse(is_osd_notification("plasma_workspace", "Wi-Fi Connected", {}))
         self.assertFalse(is_osd_notification("Discord", "New message from Eren", {"urgency": 1}))
         self.assertFalse(is_osd_notification("Telegram", "Ping", {}))
 

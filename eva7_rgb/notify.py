@@ -70,10 +70,8 @@ _KEY_POS: Dict[int, Tuple[float, float]] = {
 
 # Volume / brightness / media OSD app names & hint keys to silently ignore
 _OSD_APP_SUBSTRINGS = (
-    "plasma_workspace",
     "org.kde.plasma.volume",
     "xfce4-notifyd-osd",
-    "gnome-settings-daemon",
     "swayosd",
     "avizo",
 )
