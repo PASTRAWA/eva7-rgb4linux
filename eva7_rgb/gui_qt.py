@@ -67,7 +67,7 @@ from .effects import (
 )
 from .keymap import KEYS, ZONES
 from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
-from .notify import NOTIFY_STYLES, NotificationOverlay
+from .notify import NOTIFY_STYLES, NotificationOverlay, NotificationWatcher
 from .profiles import (
     delete_profile,
     load_profiles,
@@ -120,6 +120,7 @@ def _preset_preview_colors(key: str) -> List[RGB]:
 class WorkerSignals(QObject):
     frame_ready = Signal(object)
     status_text = Signal(str)
+    notify_received = Signal(str, int)
 
 
 class NavRailButton(QWidget):
@@ -1123,6 +1124,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._signals = WorkerSignals()
         self._signals.frame_ready.connect(self._on_worker_frame)
         self._signals.status_text.connect(self._set_message)
+        self._signals.notify_received.connect(self._on_desktop_notify_in_gui)
 
         self._hw_preview_t0 = time.monotonic()
         self._hw_preview_timer = QTimer(self)
@@ -1156,6 +1158,10 @@ class Eva7MaterialWindow(QMainWindow):
         self._notif_preview_timer = QTimer(self)
         self._notif_preview_timer.setInterval(36)
         self._notif_preview_timer.timeout.connect(self._tick_notify_preview)
+        self._notif_watcher = NotificationWatcher(
+            on_notify=lambda app, urg: self._signals.notify_received.emit(app, urg)
+        )
+        self._notif_watcher.start()
         self._stop_btns: List[QPushButton] = []
 
         self._nav_buttons: List[NavRailButton] = []
@@ -2172,6 +2178,16 @@ class Eva7MaterialWindow(QMainWindow):
         save_settings({"notify_color": rgb_to_hex(color)})
         reload_service_if_active()
         self._trigger_notify_preview("", 1, rgb_to_hex(color))
+
+    def _on_desktop_notify_in_gui(self, app_name: str, urgency: int) -> None:
+        if not self._notify_enabled:
+            return
+        self._notif_overlay.style = self._notify_style
+        self._notif_overlay.default_color = self._notify_color
+        self._notif_overlay.use_app_colors = self._notify_app_colors
+        self._notif_overlay.trigger(app_name=app_name, urgency=urgency)
+        if not self._notif_preview_timer.isActive():
+            self._notif_preview_timer.start()
 
     def _trigger_notify_preview(self, app_name: str, urgency: int, label: str) -> None:
         self._notif_overlay.style = self._notify_style
@@ -3441,6 +3457,8 @@ class Eva7MaterialWindow(QMainWindow):
         autostart_on = is_service_enabled()
 
         self._stop_live_worker()
+        if hasattr(self, "_notif_watcher"):
+            self._notif_watcher.stop()
         with self._hw_lock:
             self.kb.close()
 

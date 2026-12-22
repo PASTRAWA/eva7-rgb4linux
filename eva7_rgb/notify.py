@@ -49,16 +49,18 @@ APP_NOTIFY_COLORS: Tuple[Tuple[Tuple[str, ...], RGB], ...] = (
 CRITICAL_COLOR: RGB = (255, 32, 48)
 DEFAULT_NOTIFY_COLOR: RGB = (0, 229, 255)
 
-# Outer perimeter LEDs of GamePower EVA 7 (88-key TKL ISO)
+# Outer perimeter LEDs of GamePower EVA 7 (88-key TKL ISO — full luminous frame)
 PERIMETER_LEDS: Set[int] = (
     set(ZONES["fkeys"])
     | {0, 13, 14, 15}  # Esc, PrtSc, ScrLk, Pause
     | {16, 37, 58, 75, 94}  # Left edge
-    | {32, 53, 106}  # Right edge (PgUp, PgDn, Right arrow)
-    | {95, 96, 98, 100, 101, 102, 103, 104, 105}  # Bottom row
+    | {29, 70, 88}  # Right main block edge (Backspace, ISO Enter, Right Shift)
+    | {30, 31, 32, 51, 52, 53, 89, 104, 105, 106}  # Nav cluster + Arrows
+    | {95, 96, 98, 100, 101, 102, 103}  # Bottom row
 )
 
 TOP_ROW_LEDS: Set[int] = set(ZONES["fkeys"]) | {0, 13, 14, 15}
+TOP_SECONDARY_LEDS: Set[int] = set(ZONES["numbers"]) | {16, 27, 28, 29, 30, 31, 32}
 
 # Normalized key coordinates for smooth wave/ripple rendering
 _KEY_POS: Dict[int, Tuple[float, float]] = {
@@ -67,11 +69,6 @@ _KEY_POS: Dict[int, Tuple[float, float]] = {
 }
 
 # Volume / brightness / media OSD app names & hint keys to silently ignore
-_OSD_HINT_KEYS = frozenset({
-    "x-kde-show-osd",
-    "x-canonical-private-synchronous",
-    "x-dunst-stack-tag",
-})
 _OSD_APP_SUBSTRINGS = (
     "plasma_workspace",
     "org.kde.plasma.volume",
@@ -80,6 +77,7 @@ _OSD_APP_SUBSTRINGS = (
     "swayosd",
     "avizo",
 )
+_OSD_SYNC_KEYWORDS = ("volume", "brightness", "backlight", "mic", "audio", "osd")
 
 
 def is_osd_notification(app_name: str, summary: str, hints: Dict[str, Any]) -> bool:
@@ -89,10 +87,12 @@ def is_osd_notification(app_name: str, summary: str, hints: Dict[str, Any]) -> b
         return True
     if not isinstance(hints, dict):
         return False
-    for k in _OSD_HINT_KEYS:
-        if k in hints:
-            return True
+    if "x-kde-show-osd" in hints:
+        return True
     if "value" in hints and isinstance(hints["value"], (int, float)):
+        return True
+    sync_tag = str(hints.get("x-canonical-private-synchronous") or hints.get("x-dunst-stack-tag") or "").lower()
+    if sync_tag and any(kw in sync_tag for kw in _OSD_SYNC_KEYWORDS):
         return True
     if hints.get("transient") and int(hints.get("urgency", 1)) == 0 and not summary.strip():
         return True
@@ -128,6 +128,11 @@ def _blend(base: RGB, overlay: RGB, alpha: float) -> RGB:
     )
 
 
+def _dim(col: RGB, factor: float) -> RGB:
+    f = max(0.0, min(1.0, factor))
+    return (int(round(col[0] * f)), int(round(col[1] * f)), int(round(col[2] * f)))
+
+
 class NotificationOverlay:
     """Thread-safe smooth RGB overlay compositor for incoming desktop notifications."""
 
@@ -136,7 +141,7 @@ class NotificationOverlay:
         style: str = "edge-pulse",
         default_color: RGB = DEFAULT_NOTIFY_COLOR,
         use_app_colors: bool = True,
-        duration: float = 2.0,
+        duration: float = 2.6,
     ):
         self.style = style if style in NOTIFY_STYLES else "edge-pulse"
         self.default_color: RGB = default_color
@@ -191,47 +196,56 @@ class NotificationOverlay:
             color = self._active_color
             style = self._active_style
 
-        # Smooth 2-beat envelope (gentle attack, two crisp breaths, smooth fade-out)
+        # Smooth overall window envelope (quick ramp in, gentle fade out) used to duck background
+        win_env = min(1.0, p / 0.12) * min(1.0, (1.0 - p) / 0.18)
+        bg_duck = 1.0 - 0.78 * win_env
+
+        # Ripple: thick bright expanding wave ring over dimmed background
         if style == "ripple":
-            env = math.sin(p * math.pi) ** 0.85
-            radius = p * 0.92
+            env = math.sin(p * math.pi) ** 0.7
+            # Two crisp consecutive rings across 2.6s
+            ring_p = (p * 2.0) % 1.0
+            radius = ring_p * 0.98
             out: Dict[int, RGB] = {}
             for k in KEYS:
+                base = _dim(base_frame.get(k.led, (0, 0, 0)), bg_duck)
                 nx, ny = _KEY_POS[k.led]
                 dist = math.hypot((nx - 0.5) * 1.15, (ny - 0.5) * 0.75)
-                ring = max(0.0, 1.0 - abs(dist - radius) * 5.2)
-                alpha = (ring ** 1.4) * env * 0.95
-                out[k.led] = _blend(base_frame.get(k.led, (0, 0, 0)), color, alpha)
+                ring = max(0.0, 1.0 - abs(dist - radius) * 3.8)
+                alpha = min(1.0, (ring ** 1.1) * env * 1.15)
+                out[k.led] = _blend(base, color, alpha)
             return out
 
-        # Double smooth pulse envelope: peaks around p=0.25 and p=0.72
-        pulse = (math.sin(p * 2.0 * math.pi) ** 2) * (1.0 - 0.25 * p)
+        # Punchy 2-beat pulse envelope (stays bright & unmistakable on real LEDs)
+        pulse = (abs(math.sin(p * 2.0 * math.pi)) ** 1.15) * (1.0 - 0.15 * p)
         if style == "full-pulse":
-            alpha = pulse * 0.85
-            return {k.led: _blend(base_frame.get(k.led, (0, 0, 0)), color, alpha) for k in KEYS}
+            alpha = min(1.0, pulse * 0.96)
+            return {k.led: _blend(_dim(base_frame.get(k.led, (0, 0, 0)), bg_duck), color, alpha) for k in KEYS}
 
         if style == "top-bar":
             out = {}
             sweep = abs(math.sin(p * 2.0 * math.pi))
             for k in KEYS:
-                base = base_frame.get(k.led, (0, 0, 0))
+                base = _dim(base_frame.get(k.led, (0, 0, 0)), 1.0 - 0.65 * win_env)
                 if k.led in TOP_ROW_LEDS:
                     nx, _ = _KEY_POS[k.led]
-                    center_bias = max(0.0, 1.0 - abs(nx - 0.5) * (1.7 - 0.9 * sweep))
-                    alpha = min(1.0, (0.35 + 0.65 * center_bias) * pulse * 1.15)
+                    center_bias = max(0.0, 1.0 - abs(nx - 0.5) * (1.4 - 0.9 * sweep))
+                    alpha = min(1.0, (0.55 + 0.45 * center_bias) * pulse * 1.2)
                     out[k.led] = _blend(base, color, alpha)
+                elif k.led in TOP_SECONDARY_LEDS:
+                    out[k.led] = _blend(base, color, min(1.0, pulse * 0.55))
                 else:
                     out[k.led] = base
             return out
 
-        # Default: "edge-pulse" — luminous outer halo with subtle spill onto inner keys
+        # Default: "edge-pulse" — full luminous perimeter frame over smoothly ducked center
         out = {}
         for k in KEYS:
-            base = base_frame.get(k.led, (0, 0, 0))
+            base = _dim(base_frame.get(k.led, (0, 0, 0)), bg_duck)
             if k.led in PERIMETER_LEDS:
-                out[k.led] = _blend(base, color, pulse * 0.96)
+                out[k.led] = _blend(base, color, min(1.0, pulse * 1.08))
             else:
-                out[k.led] = _blend(base, color, pulse * 0.10)
+                out[k.led] = _blend(base, color, pulse * 0.18)
         return out
 
 
@@ -273,7 +287,7 @@ class NotificationWatcher:
                 "BecomeMonitor",
                 GLib.Variant(
                     "(asu)",
-                    (["type='method_call',interface='org.freedesktop.Notifications',member='Notify'"], 0),
+                    (["type='method_call',path='/org/freedesktop/Notifications',member='Notify'"], 0),
                 ),
                 None,
                 Gio.DBusCallFlags.NONE,
@@ -288,9 +302,10 @@ class NotificationWatcher:
                 if not incoming:
                     return msg
                 try:
+                    iface = msg.get_interface() or ""
                     if (
-                        msg.get_interface() == "org.freedesktop.Notifications"
-                        and msg.get_member() == "Notify"
+                        msg.get_member() == "Notify"
+                        and iface in ("", "org.freedesktop.Notifications")
                     ):
                         body = msg.get_body()
                         if body is not None:
