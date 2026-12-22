@@ -67,6 +67,7 @@ from .effects import (
 )
 from .keymap import KEYS, ZONES
 from .m3_theme import M3Palette, build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
+from .notify import NOTIFY_STYLES, NotificationOverlay
 from .profiles import (
     delete_profile,
     load_profiles,
@@ -133,7 +134,7 @@ class NavRailButton(QWidget):
         self._selected = False
         self._hovered = False
         self._palette: M3Palette = build_m3_dark_palette()
-        self.setFixedSize(84, 56)
+        self.setFixedSize(84, 52)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def set_selected(self, selected: bool) -> None:
@@ -209,6 +210,20 @@ class NavRailButton(QWidget):
                 p.setBrush(color)
                 p.drawEllipse(QPointF(cx + knob_x, cy + y_off), 2.0, 2.0)
                 p.setBrush(Qt.BrushStyle.NoBrush)
+        elif self.icon_name == "notify":
+            # Crisp geometric notification bell
+            bell = QPainterPath()
+            bell.moveTo(cx - 6.2, cy + 3.8)
+            bell.lineTo(cx - 4.8, cy + 1.8)
+            bell.lineTo(cx - 4.8, cy - 1.5)
+            bell.arcTo(QRectF(cx - 4.8, cy - 6.3, 9.6, 9.6), 180, -180)
+            bell.lineTo(cx + 4.8, cy + 1.8)
+            bell.lineTo(cx + 6.2, cy + 3.8)
+            bell.closeSubpath()
+            p.drawPath(bell)
+            p.setBrush(color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QPointF(cx, cy + 6.1), 1.5, 1.5)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -1126,6 +1141,21 @@ class Eva7MaterialWindow(QMainWindow):
         self._lang: str = self._settings.get("lang", "en")
         self._off_on_lock: bool = bool(self._settings.get("off_on_lock", True))
         self._active_profile: str = str(self._settings.get("active_profile") or "")
+        self._notify_enabled: bool = bool(self._settings.get("notify_enabled", True))
+        self._notify_style: str = str(self._settings.get("notify_style", "edge-pulse"))
+        self._notify_app_colors: bool = bool(self._settings.get("notify_app_colors", True))
+        try:
+            self._notify_color: RGB = parse_hex_color(str(self._settings.get("notify_color", "#00e5ff")))
+        except ValueError:
+            self._notify_color = (0, 229, 255)
+        self._notif_overlay = NotificationOverlay(
+            style=self._notify_style,
+            default_color=self._notify_color,
+            use_app_colors=self._notify_app_colors,
+        )
+        self._notif_preview_timer = QTimer(self)
+        self._notif_preview_timer.setInterval(36)
+        self._notif_preview_timer.timeout.connect(self._tick_notify_preview)
         self._stop_btns: List[QPushButton] = []
 
         self._nav_buttons: List[NavRailButton] = []
@@ -1140,6 +1170,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._ambi_mode_chips: Dict[str, QPushButton] = {}
         self._hw_mode_chips: Dict[str, QPushButton] = {}
         self._hw_dir_chips: Dict[int, QPushButton] = {}
+        self._notify_style_chips: Dict[str, QPushButton] = {}
 
         self._build_ui()
         self._retranslate_ui()
@@ -1227,14 +1258,14 @@ class Eva7MaterialWindow(QMainWindow):
         rail.setObjectName("NavRail")
         rail.setFixedWidth(92)
         rail_lay = QVBoxLayout(rail)
-        rail_lay.setContentsMargins(4, 16, 4, 14)
-        rail_lay.setSpacing(6)
+        rail_lay.setContentsMargins(4, 14, 4, 12)
+        rail_lay.setSpacing(4)
 
         brand = QLabel("EVA 7")
         brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
         brand.setObjectName("AppTitle")
         rail_lay.addWidget(brand)
-        rail_lay.addSpacing(10)
+        rail_lay.addSpacing(8)
 
         nav_specs = [
             ("presets", "Kombinasyon"),
@@ -1244,6 +1275,7 @@ class Eva7MaterialWindow(QMainWindow):
             ("ambilight", "Ekran"),
             ("paint", "Boyama"),
             ("hw", "Donanım"),
+            ("notify", "Bildirim"),
         ]
         for idx, (icon, lbl) in enumerate(nav_specs):
             btn = NavRailButton(icon, lbl)
@@ -1344,6 +1376,7 @@ class Eva7MaterialWindow(QMainWindow):
         self.stack.addWidget(self._build_ambilight_page())  # 4
         self.stack.addWidget(self._build_painter_page())    # 5
         self.stack.addWidget(self._build_hw_page())         # 6
+        self.stack.addWidget(self._build_notify_page())     # 7
         panel_lay.addWidget(self.stack)
 
         main_lay.addWidget(panel, stretch=6)
@@ -2005,6 +2038,100 @@ class Eva7MaterialWindow(QMainWindow):
         lay.addWidget(ctrl)
         return page
 
+    def _build_notify_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 2)
+        lay.setSpacing(12)
+
+        self._lbl_notify_title = QLabel("Desktop Notification Flash (D-Bus Overlay)")
+        self._lbl_notify_title.setObjectName("SectionTitle")
+        lay.addWidget(self._lbl_notify_title)
+
+        self._lbl_notify_info = QLabel("")
+        self._lbl_notify_info.setObjectName("MutedLabel")
+        self._lbl_notify_info.setWordWrap(True)
+        lay.addWidget(self._lbl_notify_info)
+
+        style_grid = QGridLayout()
+        style_grid.setSpacing(8)
+        for idx, (key, meta) in enumerate(NOTIFY_STYLES.items()):
+            btn = QPushButton(meta["label"].split(" (")[0])
+            btn.setProperty("variant", "chip")
+            btn.setMinimumHeight(38)
+            btn.setToolTip(meta["desc"])
+            btn.clicked.connect(lambda _c=False, k=key: self._on_notify_style_picked(k))
+            self._notify_style_chips[key] = btn
+            style_grid.addWidget(btn, idx // 2, idx % 2)
+        lay.addLayout(style_grid)
+
+        opts = QFrame()
+        opts.setObjectName("SubCard")
+        olay = QHBoxLayout(opts)
+        olay.setContentsMargins(12, 9, 12, 9)
+        olay.setSpacing(12)
+
+        self.notify_enable_chk = QCheckBox("Enable Notification Flash")
+        self.notify_enable_chk.setChecked(self._notify_enabled)
+        self.notify_enable_chk.toggled.connect(self._on_notify_enable_toggled)
+        olay.addWidget(self.notify_enable_chk)
+
+        self.notify_app_colors_chk = QCheckBox("Auto-color by App")
+        self.notify_app_colors_chk.setChecked(self._notify_app_colors)
+        self.notify_app_colors_chk.toggled.connect(self._on_notify_app_colors_toggled)
+        olay.addWidget(self.notify_app_colors_chk)
+
+        olay.addStretch(1)
+
+        self._lbl_notify_default_color = QLabel("Default")
+        self._lbl_notify_default_color.setObjectName("MutedLabel")
+        olay.addWidget(self._lbl_notify_default_color)
+
+        self.notify_color_btn = ColorSwatchButton(self._notify_color, "")
+        self.notify_color_btn.setFixedWidth(56)
+        self.notify_color_btn.color_changed.connect(self._on_notify_color_changed)
+        olay.addWidget(self.notify_color_btn)
+
+        lay.addWidget(opts)
+
+        # Live Test Preview strip
+        tcard = QFrame()
+        tcard.setObjectName("SubCard")
+        tlay = QHBoxLayout(tcard)
+        tlay.setContentsMargins(12, 8, 12, 8)
+        tlay.setSpacing(7)
+
+        self._lbl_notify_test = QLabel("Live Test Preview")
+        self._lbl_notify_test.setObjectName("SectionTitle")
+        tlay.addWidget(self._lbl_notify_test)
+
+        self._btn_test_default = QPushButton("Default")
+        self._btn_test_default.setProperty("variant", "tonal")
+        self._btn_test_default.clicked.connect(lambda: self._trigger_notify_preview("", 1, self._t("btn_test_default")))
+        tlay.addWidget(self._btn_test_default)
+
+        for app_label, app_key, urg in (
+            ("Discord", "discord", 1),
+            ("Telegram", "telegram", 1),
+            ("WhatsApp", "whatsapp", 1),
+            ("Steam", "steam", 1),
+        ):
+            tb = QPushButton(app_label)
+            tb.setProperty("variant", "chip")
+            tb.clicked.connect(lambda _c=False, ak=app_key, al=app_label, u=urg: self._trigger_notify_preview(ak, u, al))
+            tlay.addWidget(tb)
+
+        self._btn_test_critical = QPushButton("Critical")
+        self._btn_test_critical.setProperty("variant", "danger")
+        self._btn_test_critical.clicked.connect(lambda: self._trigger_notify_preview("system", 2, self._t("btn_test_critical")))
+        tlay.addWidget(self._btn_test_critical)
+
+        tlay.addStretch(1)
+
+        lay.addStretch(1)
+        lay.addWidget(tcard)
+        return page
+
     # --- Live i18n (EN / TR), Lock-Screen Toggle & Named Profiles ---
 
     def _on_toggle_language(self) -> None:
@@ -2018,8 +2145,70 @@ class Eva7MaterialWindow(QMainWindow):
         reload_service_if_active()
         self._set_message(self._t("msg_lock_on" if self._off_on_lock else "msg_lock_off"))
 
+    def _on_notify_enable_toggled(self, checked: bool) -> None:
+        self._notify_enabled = bool(checked)
+        save_settings({"notify_enabled": self._notify_enabled})
+        reload_service_if_active()
+        self._set_message(self._t("msg_notify_on" if self._notify_enabled else "msg_notify_off"))
+
+    def _on_notify_style_picked(self, key: str) -> None:
+        self._notify_style = key
+        self._notif_overlay.style = key
+        self._refresh_chip_group(self._notify_style_chips, key)
+        save_settings({"notify_style": key})
+        reload_service_if_active()
+        lbl = tr_mode_label(self._lang, "notify", key, NOTIFY_STYLES[key]["label"])
+        self._trigger_notify_preview("", 1, lbl)
+
+    def _on_notify_app_colors_toggled(self, checked: bool) -> None:
+        self._notify_app_colors = bool(checked)
+        self._notif_overlay.use_app_colors = self._notify_app_colors
+        save_settings({"notify_app_colors": self._notify_app_colors})
+        reload_service_if_active()
+
+    def _on_notify_color_changed(self, color: RGB) -> None:
+        self._notify_color = color
+        self._notif_overlay.default_color = color
+        save_settings({"notify_color": rgb_to_hex(color)})
+        reload_service_if_active()
+        self._trigger_notify_preview("", 1, rgb_to_hex(color))
+
+    def _trigger_notify_preview(self, app_name: str, urgency: int, label: str) -> None:
+        self._notif_overlay.style = self._notify_style
+        self._notif_overlay.default_color = self._notify_color
+        self._notif_overlay.use_app_colors = self._notify_app_colors
+        col = self._notif_overlay.trigger(app_name=app_name, urgency=urgency)
+        self._apply_dynamic_theme([col])
+        self._set_message(self._t("msg_notify_test", label=label))
+        if not self._notif_preview_timer.isActive():
+            self._notif_preview_timer.start()
+
+    def _tick_notify_preview(self) -> None:
+        live_running = self._anim_thread is not None and self._anim_thread.is_alive()
+        now = time.monotonic()
+        if not self._notif_overlay.is_active(now):
+            self._notif_preview_timer.stop()
+            if not live_running:
+                self.canvas.set_frame(self.current_frame)
+                if self.connected and self._active_kind == "static":
+                    try:
+                        with self._hw_lock:
+                            self.kb.stream_frame(self.current_frame, brightness=self.brightness)
+                    except Eva7Error:
+                        pass
+            return
+
+        blended = self._notif_overlay.composite(self.current_frame, now)
+        self.canvas.set_frame(blended)
+        if self.connected and not live_running:
+            try:
+                with self._hw_lock:
+                    self.kb.stream_frame(blended, brightness=self.brightness)
+            except Eva7Error:
+                pass
+
     def _retranslate_ui(self) -> None:
-        nav_keys = ("nav_presets", "nav_anim", "nav_reactive", "nav_audio", "nav_ambilight", "nav_paint", "nav_hw")
+        nav_keys = ("nav_presets", "nav_anim", "nav_reactive", "nav_audio", "nav_ambilight", "nav_paint", "nav_hw", "nav_notify")
         for btn, key in zip(self._nav_buttons, nav_keys):
             btn.set_label(self._t(key))
 
@@ -2130,6 +2319,19 @@ class Eva7MaterialWindow(QMainWindow):
         self._lbl_hw_speed.setText(self._t("lbl_speed"))
         self._lbl_hw_dir.setText(self._t("lbl_dir"))
         self._btn_hw_reset.setText(self._t("btn_reset"))
+
+        # Alerts / Notifications page
+        self._lbl_notify_title.setText(self._t("lbl_notify_title"))
+        self._lbl_notify_info.setText(self._t("lbl_notify_info"))
+        self.notify_enable_chk.setText(self._t("chk_notify_enable"))
+        self.notify_app_colors_chk.setText(self._t("chk_notify_app_colors"))
+        self._lbl_notify_default_color.setText(self._t("lbl_notify_default_color"))
+        self._lbl_notify_test.setText(self._t("lbl_notify_test"))
+        self._btn_test_default.setText(self._t("btn_test_default"))
+        self._btn_test_critical.setText(self._t("btn_test_critical"))
+        for key, btn in self._notify_style_chips.items():
+            lbl = tr_mode_label(self._lang, "notify", key, NOTIFY_STYLES[key]["label"])
+            btn.setText(lbl.replace("&", "&&"))
 
         # Shared Stop buttons
         for sb in self._stop_btns:
@@ -2242,7 +2444,10 @@ class Eva7MaterialWindow(QMainWindow):
         self.current_frame = frame
         if self.isMinimized() or not self.isVisible():
             return
-        self.canvas.set_frame(frame)
+        if self._notif_overlay.is_active():
+            self.canvas.set_frame(self._notif_overlay.composite(frame))
+        else:
+            self.canvas.set_frame(frame)
 
     # --- Device connection ---
 
@@ -2430,8 +2635,9 @@ class Eva7MaterialWindow(QMainWindow):
                 self._signals.frame_ready.emit(frame)
                 if self.connected:
                     try:
+                        out_f = self._notif_overlay.composite(frame, tick) if self._notif_overlay.is_active(tick) else frame
                         with self._hw_lock:
-                            self.kb.stream_frame(frame, brightness=self.brightness)
+                            self.kb.stream_frame(out_f, brightness=self.brightness)
                     except Eva7Error as exc:
                         self._signals.status_text.emit(f"Akış kesildi: {exc}")
                         break
@@ -2524,8 +2730,9 @@ class Eva7MaterialWindow(QMainWindow):
                     self._signals.frame_ready.emit(frame)
                     if self.connected:
                         try:
+                            out_f = self._notif_overlay.composite(frame, tick) if self._notif_overlay.is_active(tick) else frame
                             with self._hw_lock:
-                                self.kb.stream_frame(frame, brightness=self.brightness)
+                                self.kb.stream_frame(out_f, brightness=self.brightness)
                         except Eva7Error as exc:
                             self._signals.status_text.emit(f"Akış kesildi: {exc}")
                             break
@@ -2628,8 +2835,9 @@ class Eva7MaterialWindow(QMainWindow):
                     self._signals.frame_ready.emit(frame)
                     if self.connected:
                         try:
+                            out_f = self._notif_overlay.composite(frame, tick) if self._notif_overlay.is_active(tick) else frame
                             with self._hw_lock:
-                                self.kb.stream_frame(frame, brightness=self.brightness)
+                                self.kb.stream_frame(out_f, brightness=self.brightness)
                         except Eva7Error as exc:
                             self._signals.status_text.emit(f"Akış kesildi: {exc}")
                             break
@@ -2715,8 +2923,9 @@ class Eva7MaterialWindow(QMainWindow):
                         self._signals.frame_ready.emit(frame)
                         if self.connected:
                             try:
+                                out_f = self._notif_overlay.composite(frame, tick) if self._notif_overlay.is_active(tick) else frame
                                 with self._hw_lock:
-                                    self.kb.stream_frame(frame, brightness=self.brightness)
+                                    self.kb.stream_frame(out_f, brightness=self.brightness)
                             except Eva7Error as exc:
                                 self._signals.status_text.emit(f"Akış kesildi: {exc}")
                                 break
@@ -3027,6 +3236,7 @@ class Eva7MaterialWindow(QMainWindow):
         self._refresh_chip_group(self._ambi_mode_chips, self._selected_ambi_mode)
         self._refresh_chip_group(self._hw_mode_chips, self._selected_hw_mode)
         self._refresh_chip_group(self._hw_dir_chips, self._selected_hw_dir)
+        self._refresh_chip_group(self._notify_style_chips, self._notify_style)
 
         cfg = load_autostart_config()
         if not cfg:

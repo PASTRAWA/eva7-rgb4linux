@@ -15,6 +15,7 @@ from .ambilight import (
     ScreenAmbilightCapture,
     ScreenCaptureError,
 )
+from .notify import NotificationOverlay, NotificationWatcher
 from .profiles import load_settings
 from .audio import (
     AUDIO_MODES,
@@ -404,13 +405,37 @@ def run_daemon() -> int:
         "brightness": 255,
         "fps": 28,
     }
-    off_on_lock = bool(load_settings().get("off_on_lock", True))
+    settings = load_settings()
+    off_on_lock = bool(settings.get("off_on_lock", True))
+    notify_enabled = bool(settings.get("notify_enabled", True))
+    try:
+        init_notify_col = parse_hex_color(str(settings.get("notify_color", "#00e5ff")))
+    except ValueError:
+        init_notify_col = (0, 229, 255)
+    notif_overlay = NotificationOverlay(
+        style=str(settings.get("notify_style", "edge-pulse")),
+        default_color=init_notify_col,
+        use_app_colors=bool(settings.get("notify_app_colors", True)),
+    )
+
     lock_watcher = LockScreenWatcher()
     lock_watcher.start()
     seen_resume_gen = lock_watcher.resume_gen
 
     def _should_pause_now() -> bool:
         return lock_watcher.sleeping or (off_on_lock and lock_watcher.paused)
+
+    def _on_desktop_notify(app_name: str, urgency: int) -> None:
+        if notify_enabled and not _should_pause_now():
+            col = notif_overlay.trigger(app_name=app_name, urgency=urgency)
+            print(
+                f"[eva7-rgb daemon] notify flash: app={app_name or 'unknown'} urgency={urgency} color={rgb_to_hex(col)}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    notif_watcher = NotificationWatcher(on_notify=_on_desktop_notify)
+    notif_watcher.start()
 
     try:
         while running:
@@ -419,7 +444,15 @@ def run_daemon() -> int:
                 loaded = load_autostart_config()
                 if loaded:
                     cfg = loaded
-                off_on_lock = bool(load_settings().get("off_on_lock", True))
+                settings = load_settings()
+                off_on_lock = bool(settings.get("off_on_lock", True))
+                notify_enabled = bool(settings.get("notify_enabled", True))
+                notif_overlay.style = str(settings.get("notify_style", "edge-pulse"))
+                notif_overlay.use_app_colors = bool(settings.get("notify_app_colors", True))
+                try:
+                    notif_overlay.default_color = parse_hex_color(str(settings.get("notify_color", "#00e5ff")))
+                except ValueError:
+                    pass
 
             if lock_watcher.resume_gen != seen_resume_gen:
                 seen_resume_gen = lock_watcher.resume_gen
@@ -484,6 +517,8 @@ def run_daemon() -> int:
                     while running and not reload_flag and not should_pause_lock():
                         tick = time.monotonic()
                         frame = engine.render(tick - t0)
+                        if notif_overlay.is_active(tick):
+                            frame = notif_overlay.composite(frame, tick)
                         kb.stream_frame(frame, brightness=brightness)
                         elapsed = time.monotonic() - tick
                         if elapsed < interval:
@@ -515,6 +550,8 @@ def run_daemon() -> int:
                                 raise AudioCaptureError(cap.error)
                             tick = time.monotonic()
                             frame = engine.render(cap.get_samples(), tick - t0)
+                            if notif_overlay.is_active(tick):
+                                frame = notif_overlay.composite(frame, tick)
                             kb.stream_frame(frame, brightness=brightness)
                             elapsed = time.monotonic() - tick
                             if elapsed < interval:
@@ -545,6 +582,8 @@ def run_daemon() -> int:
                                 raise ReactiveInputError(listener.error)
                             tick = time.monotonic()
                             frame = engine.render(tick, held_leds=listener.held_leds)
+                            if notif_overlay.is_active(tick):
+                                frame = notif_overlay.composite(frame, tick)
                             kb.stream_frame(frame, brightness=brightness)
                             elapsed = time.monotonic() - tick
                             if elapsed < interval:
@@ -574,6 +613,8 @@ def run_daemon() -> int:
                                     kb.enter_streaming_mode()
                                     entered = True
                                 frame = engine.render(grid, has_frame=True)
+                                if notif_overlay.is_active(tick):
+                                    frame = notif_overlay.composite(frame, tick)
                                 kb.stream_frame(frame, brightness=brightness)
                             elapsed = time.monotonic() - tick
                             if elapsed < interval:
@@ -588,18 +629,41 @@ def run_daemon() -> int:
                     else:
                         mode_id = 5
                     color = parse_hex_color(str(cfg.get("color", "#00d4ff")))
+                    hw_speed = int(cfg.get("speed", 4))
+                    hw_dir = int(cfg.get("direction", 0))
+                    hw_colorful = bool(cfg.get("colorful", False))
                     kb.set_hw_mode(
                         mode_id=mode_id,
                         color=color,
                         brightness=brightness,
-                        speed=int(cfg.get("speed", 4)),
-                        direction=int(cfg.get("direction", 0)),
-                        colorful=bool(cfg.get("colorful", False)),
+                        speed=hw_speed,
+                        direction=hw_dir,
+                        colorful=hw_colorful,
                     )
+                    poll_i = 0
                     while running and not reload_flag and not should_pause_lock():
-                        if not discover_nodes().mi02:
+                        if notif_overlay.is_active():
+                            kb.enter_streaming_mode()
+                            while running and not reload_flag and not should_pause_lock() and notif_overlay.is_active():
+                                tick = time.monotonic()
+                                kb.stream_frame(notif_overlay.composite({}, tick), brightness=brightness)
+                                dt = time.monotonic() - tick
+                                if dt < 0.036:
+                                    time.sleep(0.036 - dt)
+                            if running and not reload_flag and not should_pause_lock():
+                                kb.set_hw_mode(
+                                    mode_id=mode_id,
+                                    color=color,
+                                    brightness=brightness,
+                                    speed=hw_speed,
+                                    direction=hw_dir,
+                                    colorful=hw_colorful,
+                                )
+                            continue
+                        poll_i = (poll_i + 1) % 5
+                        if poll_i == 0 and not discover_nodes().mi02:
                             break
-                        time.sleep(0.8)
+                        time.sleep(0.15)
 
                 else:
                     frame = _build_static_frame(cfg)
@@ -607,10 +671,26 @@ def run_daemon() -> int:
                         kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
                     else:
                         kb.stream_frame(frame, brightness=brightness)
+                    poll_i = 0
                     while running and not reload_flag and not should_pause_lock():
-                        if not discover_nodes().mi02:
+                        if notif_overlay.is_active():
+                            kb.enter_streaming_mode()
+                            while running and not reload_flag and not should_pause_lock() and notif_overlay.is_active():
+                                tick = time.monotonic()
+                                kb.stream_frame(notif_overlay.composite(frame, tick), brightness=brightness)
+                                dt = time.monotonic() - tick
+                                if dt < 0.036:
+                                    time.sleep(0.036 - dt)
+                            if running and not reload_flag and not should_pause_lock():
+                                if cfg.get("save_flash"):
+                                    kb.save_per_key(frame, brightness=brightness, activate_custom_mode=True)
+                                else:
+                                    kb.stream_frame(frame, brightness=brightness)
+                            continue
+                        poll_i = (poll_i + 1) % 5
+                        if poll_i == 0 and not discover_nodes().mi02:
                             break
-                        time.sleep(0.8)
+                        time.sleep(0.15)
 
             except (Eva7Error, AudioCaptureError, ReactiveInputError, ScreenCaptureError, OSError) as exc:
                 print(f"[eva7-rgb daemon] waiting for device ({exc})", file=sys.stderr, flush=True)
@@ -618,6 +698,7 @@ def run_daemon() -> int:
             finally:
                 kb.close()
     finally:
+        notif_watcher.stop()
         lock_watcher.stop()
 
     return 0

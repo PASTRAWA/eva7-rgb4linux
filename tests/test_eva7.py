@@ -36,6 +36,13 @@ from eva7_rgb.effects import (
 )
 from eva7_rgb.keymap import HID_USAGE_TO_LED, KEYS, KEYS_BY_LED, MAX_LED_INDEX, ZONES
 from eva7_rgb.m3_theme import build_m3_dark_palette, build_qss, extract_seed_hue, lerp_m3_palette
+from eva7_rgb.notify import (
+    CRITICAL_COLOR,
+    NOTIFY_STYLES,
+    NotificationOverlay,
+    is_osd_notification,
+    resolve_notification_color,
+)
 from eva7_rgb.protocol import HW_MODES, _make_report
 from eva7_rgb.reactive import (
     REACTIVE_MODES,
@@ -342,6 +349,8 @@ class TestProfilesAndI18n(unittest.TestCase):
             self.assertIn(f"ambilight:{key}", profiles_mod.EN_MODE_LABELS)
         for key in HW_MODES:
             self.assertIn(f"hw:{key}", profiles_mod.EN_MODE_LABELS)
+        for key in NOTIFY_STYLES:
+            self.assertIn(f"notify:{key}", profiles_mod.EN_MODE_LABELS)
 
         self.assertEqual(profiles_mod.tr_text("en", "chk_lock_off"), "Off on Lock")
         self.assertEqual(profiles_mod.tr_text("tr", "chk_lock_off"), "Kilitte Kapat")
@@ -357,10 +366,52 @@ class TestProfilesAndI18n(unittest.TestCase):
         args_next = parser.parse_args(["profile", "next"])
         self.assertEqual(args_next.profile_action, "next")
 
-        args_cfg = parser.parse_args(["config", "--lang", "en", "--lock-off", "on"])
+        args_cfg = parser.parse_args(["config", "--lang", "en", "--lock-off", "on", "--notify", "on", "--notify-style", "top-bar"])
         self.assertEqual(args_cfg.command, "config")
         self.assertEqual(args_cfg.lang, "en")
         self.assertEqual(args_cfg.lock_off, "on")
+        self.assertEqual(args_cfg.notify, "on")
+        self.assertEqual(args_cfg.notify_style, "top-bar")
+
+        args_not = parser.parse_args(["notify", "--app", "Telegram", "--urgency", "2", "--direct"])
+        self.assertEqual(args_not.command, "notify")
+        self.assertEqual(args_not.app, "Telegram")
+        self.assertEqual(args_not.urgency, 2)
+        self.assertTrue(args_not.direct)
+
+
+class TestNotificationFlash(unittest.TestCase):
+    def test_app_color_resolution_and_critical_override(self):
+        self.assertEqual(resolve_notification_color("Discord", urgency=1), (88, 101, 242))
+        self.assertEqual(resolve_notification_color("Telegram Desktop", urgency=1), (34, 158, 217))
+        self.assertEqual(resolve_notification_color("WhatsApp", urgency=1), (37, 211, 102))
+        self.assertEqual(resolve_notification_color("Steam", urgency=1), (27, 156, 252))
+        self.assertEqual(resolve_notification_color("Discord", urgency=2), CRITICAL_COLOR)
+        self.assertEqual(resolve_notification_color("Discord", urgency=1, default_color=(10, 20, 30), use_app_colors=False), (10, 20, 30))
+
+    def test_osd_filtering(self):
+        self.assertTrue(is_osd_notification("plasma_workspace", "Volume", {}))
+        self.assertTrue(is_osd_notification("kded", "Brightness", {"x-kde-show-osd": True}))
+        self.assertTrue(is_osd_notification("notify-send", "Vol", {"value": 65}))
+        self.assertFalse(is_osd_notification("Discord", "New message from Eren", {"urgency": 1}))
+        self.assertFalse(is_osd_notification("Telegram", "Ping", {}))
+
+    def test_all_notify_styles_composite_and_expire(self):
+        base = {k.led: (10, 20, 30) for k in KEYS}
+        for style in NOTIFY_STYLES:
+            ov = NotificationOverlay(style=style, default_color=(0, 229, 255), duration=2.0)
+            self.assertFalse(ov.is_active(now=0.0))
+            ov.trigger(app_name="Discord", urgency=1, now=10.0)
+            self.assertTrue(ov.is_active(now=10.5))
+            mid = ov.composite(base, now=10.5)
+            self.assertEqual(len(mid), 88)
+            self.assertNotEqual(mid, base, f"Notify style {style} produced no visible change")
+            for led, (r, g, b) in mid.items():
+                self.assertIn(led, KEYS_BY_LED)
+                self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+            # After duration expires, composite returns exact base_frame unchanged
+            self.assertFalse(ov.is_active(now=12.5))
+            self.assertIs(ov.composite(base, now=12.5), base)
 
 
 if __name__ == "__main__":

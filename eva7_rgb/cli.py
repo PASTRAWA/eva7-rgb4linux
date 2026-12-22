@@ -2,7 +2,9 @@
 
 import argparse
 import os
+import shutil
 import signal
+import subprocess
 import sys
 import time
 from typing import Dict, List
@@ -30,6 +32,7 @@ from .effects import (
     generate_zones,
     parse_hex_color,
 )
+from .notify import NOTIFY_STYLES, NotificationOverlay
 from .profiles import (
     PROFILES_PATH,
     SETTINGS_PATH,
@@ -676,16 +679,68 @@ def cmd_config(args: argparse.Namespace) -> int:
     if args.lock_off is not None:
         settings["off_on_lock"] = args.lock_off == "on"
         changed = True
+    if args.notify is not None:
+        settings["notify_enabled"] = args.notify == "on"
+        changed = True
+    if args.notify_style is not None:
+        settings["notify_style"] = args.notify_style
+        changed = True
+    if args.notify_color is not None:
+        col = parse_hex_color(args.notify_color)
+        settings["notify_color"] = f"#{col[0]:02x}{col[1]:02x}{col[2]:02x}"
+        changed = True
+    if args.notify_app_colors is not None:
+        settings["notify_app_colors"] = args.notify_app_colors == "on"
+        changed = True
     if changed:
         save_settings(settings)
         reload_service_if_active()
         print("Settings updated:")
     else:
         print(f"Current settings ({SETTINGS_PATH}):")
-    print(f"  lang           : {settings['lang']}")
-    print(f"  off_on_lock    : {'on' if settings['off_on_lock'] else 'off'}")
+    print(f"  lang              : {settings['lang']}")
+    print(f"  off_on_lock       : {'on' if settings['off_on_lock'] else 'off'}")
+    print(f"  notify_enabled    : {'on' if settings['notify_enabled'] else 'off'}")
+    print(f"  notify_style      : {settings['notify_style']}")
+    print(f"  notify_color      : {settings['notify_color']}")
+    print(f"  notify_app_colors : {'on' if settings['notify_app_colors'] else 'off'}")
     if settings.get("active_profile"):
-        print(f"  active_profile : {settings['active_profile']}")
+        print(f"  active_profile    : {settings['active_profile']}")
+    return 0
+
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    settings = load_settings()
+    app_name = args.app or "EVA 7"
+    urgency = int(args.urgency)
+
+    if not args.direct and is_service_active() and shutil.which("notify-send"):
+        urg_str = "critical" if urgency >= 2 else ("low" if urgency <= 0 else "normal")
+        subprocess.run(
+            ["notify-send", "-a", app_name, "-u", urg_str, f"EVA 7 Test ({app_name})", "Notification flash preview"],
+            check=False,
+        )
+        print(f"Sent desktop test notification (app={app_name}, urgency={urg_str}) — daemon will flash keyboard.")
+        return 0
+
+    style = args.style or settings.get("notify_style", "edge-pulse")
+    default_col = parse_hex_color(args.color or settings.get("notify_color", "#00e5ff"))
+    overlay = NotificationOverlay(
+        style=style,
+        default_color=default_col,
+        use_app_colors=bool(settings.get("notify_app_colors", True)) and not bool(args.color),
+    )
+    chosen = overlay.trigger(app_name=app_name, urgency=urgency, color=parse_hex_color(args.color) if args.color else None)
+    print(f"Playing direct notification flash: style={style} app={app_name} rgb={chosen}")
+    stop_service_if_running()
+    with Eva7Keyboard() as kb:
+        kb.enter_streaming_mode()
+        while overlay.is_active():
+            tick = time.monotonic()
+            kb.stream_frame(overlay.composite({}, tick), brightness=args.brightness)
+            dt = time.monotonic() - tick
+            if dt < 0.036:
+                time.sleep(0.036 - dt)
     return 0
 
 
@@ -843,10 +898,23 @@ def build_parser() -> argparse.ArgumentParser:
     pdel.add_argument("name", help="Profile name")
     pdel.set_defaults(func=cmd_profile)
 
-    scfg = sub.add_parser("config", help="View or update persistent user settings (language, lock-screen off)")
+    scfg = sub.add_parser("config", help="View or update persistent user settings (language, lock-screen off, notifications)")
     scfg.add_argument("--lang", choices=["en", "tr"], help="UI language (en or tr)")
     scfg.add_argument("--lock-off", choices=["on", "off"], help="Turn LEDs off while screen is locked (daemon)")
+    scfg.add_argument("--notify", choices=["on", "off"], help="Enable or disable desktop notification flash")
+    scfg.add_argument("--notify-style", choices=list(NOTIFY_STYLES.keys()), help="Notification flash style")
+    scfg.add_argument("--notify-color", help="Default notification flash color (#RRGGBB)")
+    scfg.add_argument("--notify-app-colors", choices=["on", "off"], help="Auto-color by app (Discord, Telegram, Steam, etc.)")
     scfg.set_defaults(func=cmd_config)
+
+    snot = sub.add_parser("notify", help="Trigger a test desktop notification flash on the keyboard")
+    snot.add_argument("--app", default="Discord", help="Simulated app name (e.g. Discord, Telegram, WhatsApp, Steam, Spotify)")
+    snot.add_argument("--urgency", type=int, choices=[0, 1, 2], default=1, help="Urgency level (1=normal, 2=critical red)")
+    snot.add_argument("--style", choices=list(NOTIFY_STYLES.keys()), help="Override flash style for direct preview")
+    snot.add_argument("--color", help="Override hex color (#RRGGBB) for direct preview")
+    snot.add_argument("--brightness", type=int, default=255, help="Brightness 0-255 (default: 255)")
+    snot.add_argument("--direct", action="store_true", help="Stream flash directly over USB instead of sending notify-send")
+    snot.set_defaults(func=cmd_notify)
 
     return p
 

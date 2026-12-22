@@ -38,7 +38,8 @@
 | PipeWire Real-Time FFT Music & Mic Visualizer (5 Modes) | ❌ | ✅ |
 | Wayland Screen Ambilight (`XDG Portal` + `PipeWire`, 4 Modes) | ❌ | ✅ |
 | Named Profiles & Desktop-Shortcut Profile Cycling (`next` / `prev`) | ❌ | ✅ |
-| Lock-Screen Automatic LED Off (`org.freedesktop.ScreenSaver`) | ❌ | ✅ |
+| Desktop Notification Flash (`org.freedesktop.Notifications` Overlay, App-Colored) | ❌ | ✅ |
+| Lock-Screen & Suspend Auto-Off (`ScreenSaver` + `login1`) | ❌ | ✅ |
 | Material Design 3 + Smooth Dynamic Material You GUI (`EN / TR`, PySide6 + GTK3) | ❌ | ✅ |
 | Seamless `systemd --user` Hotplug Autostart Daemon | ❌ | ✅ |
 
@@ -54,7 +55,8 @@
 - **PipeWire Sound & Music Visualizer (`audio`)** — 5 FFT modes (`spectrum` 17-band EQ, `center-bars`, `bass-pulse`, `vu-meter`, `beat-wave`) capturing system audio (`@DEFAULT_MONITOR@`) or microphone (`@DEFAULT_SOURCE@`).
 - **Wayland Screen Ambilight (`ambilight`)** — native XDG Desktop Portal ScreenCast (`PipeWire` + GStreamer `24×12` stream with persistent `restore_token`; X11 `ffmpeg` & KDE `spectacle` fallbacks) in 4 modes (`full-screen`, `bottom-edge`, `edge-glow`, `dominant`).
 - **Named Profiles & Shortcut Cycling (`profile`)** — save any lighting setup (presets, gradients, custom per-key paint maps, animations, reactive, audio, ambilight, or hardware modes) under a name and switch instantly from the GUI or bind `eva7-rgb profile next` to a KDE / GNOME / Hyprland shortcut.
-- **Lock-Screen Auto-Off (`off_on_lock`)** — the `systemd --user` daemon listens to `org.freedesktop.ScreenSaver` over D-Bus, turning keyboard LEDs off and idling at near-0% CPU while the screen is locked, then restoring lighting automatically upon unlock.
+- **Desktop Notification Flash (`notify`)** — passively monitors `org.freedesktop.Notifications` over D-Bus (`BecomeMonitor`, zero interference with KDE/GNOME/dunst) and smoothly blends a 2-second glow (`edge-pulse`, `top-bar`, `full-pulse`, or `ripple`) over your active animation or static theme, with smart app-aware colors (Discord, Telegram, WhatsApp, Steam, Spotify, Mail, Critical red) while filtering out volume/brightness OSD popups.
+- **Lock-Screen & Suspend Auto-Off (`off_on_lock`)** — the `systemd --user` daemon listens to `org.freedesktop.ScreenSaver` and `systemd-logind` (`PrepareForSleep`), turning keyboard LEDs off while locked or sleeping and restoring hardware brightness + lighting automatically upon unlock/resume.
 - **Persistent Onboard Flash (`--save`)** — writes static per-key layouts to keyboard onboard flash (`0x8B` + Mode 11) so they persist across reboots and 2.4 GHz / Bluetooth use.
 - **Hotplug-Resilient `systemd --user` Daemon** — closing the GUI seamlessly hands off any running live mode to `eva7-rgb.service`, and auto-resumes when replugging USB.
 
@@ -165,9 +167,13 @@ eva7-rgb profile next
 eva7-rgb profile prev
 eva7-rgb profile delete Night
 
-# Persistent user settings (UI language & lock-screen LED auto-off)
-eva7-rgb config --lang en --lock-off on
+# Persistent user settings (UI language, lock-screen off & desktop notification flash)
+eva7-rgb config --lang en --lock-off on --notify on --notify-style edge-pulse
 eva7-rgb config
+
+# Trigger a test notification flash (end-to-end via daemon, or --direct over USB)
+eva7-rgb notify --app Discord
+eva7-rgb notify --app Telegram --urgency 2
 
 # Built-in hardware modes (0x88 / 0x89) & factory reset
 eva7-rgb hw rotating-storm --brightness 255 --speed 4

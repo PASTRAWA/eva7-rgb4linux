@@ -30,6 +30,10 @@ def load_settings() -> Dict[str, Any]:
         "lang": _detect_default_lang(),
         "off_on_lock": True,
         "active_profile": "",
+        "notify_enabled": True,
+        "notify_style": "edge-pulse",
+        "notify_color": "#00e5ff",
+        "notify_app_colors": True,
     }
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
@@ -41,6 +45,14 @@ def load_settings() -> Dict[str, Any]:
                 defaults["off_on_lock"] = bool(raw["off_on_lock"])
             if isinstance(raw.get("active_profile"), str):
                 defaults["active_profile"] = raw["active_profile"]
+            if "notify_enabled" in raw:
+                defaults["notify_enabled"] = bool(raw["notify_enabled"])
+            if raw.get("notify_style") in ("edge-pulse", "top-bar", "full-pulse", "ripple"):
+                defaults["notify_style"] = raw["notify_style"]
+            if isinstance(raw.get("notify_color"), str) and raw["notify_color"].startswith("#") and len(raw["notify_color"]) == 7:
+                defaults["notify_color"] = raw["notify_color"].lower()
+            if "notify_app_colors" in raw:
+                defaults["notify_app_colors"] = bool(raw["notify_app_colors"])
     except (OSError, json.JSONDecodeError):
         pass
     return defaults
@@ -51,10 +63,20 @@ def save_settings(settings: Dict[str, Any]) -> str:
     current = load_settings()
     merged = dict(current)
     merged.update(settings)
+    style = merged.get("notify_style", "edge-pulse")
+    if style not in ("edge-pulse", "top-bar", "full-pulse", "ripple"):
+        style = "edge-pulse"
+    color = str(merged.get("notify_color") or "#00e5ff").lower()
+    if not (color.startswith("#") and len(color) == 7):
+        color = "#00e5ff"
     clean = {
         "lang": "tr" if merged.get("lang") == "tr" else "en",
         "off_on_lock": bool(merged.get("off_on_lock", True)),
         "active_profile": str(merged.get("active_profile") or ""),
+        "notify_enabled": bool(merged.get("notify_enabled", True)),
+        "notify_style": style,
+        "notify_color": color,
+        "notify_app_colors": bool(merged.get("notify_app_colors", True)),
     }
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(clean, f, indent=2, ensure_ascii=False)
@@ -122,6 +144,7 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "nav_ambilight": "Screen",
         "nav_paint": "Painter",
         "nav_hw": "Hardware",
+        "nav_notify": "Alerts",
         "btn_reconnect": "Connect",
         "btn_reconnect_tip": "Rescan USB keyboard interfaces",
         "lbl_brightness": "Brightness",
@@ -205,6 +228,20 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "msg_anim_active": "Live animation: {label}",
         "msg_hw_active": "Hardware mode: {label}",
         "msg_reset_ok": "Keyboard lighting reset to factory defaults.",
+        "lbl_notify_title": "Desktop Notification Flash (D-Bus Overlay)",
+        "lbl_notify_info": (
+            "Passively listens to desktop notifications (Discord, Telegram, WhatsApp, Steam, Mail, Critical alerts) "
+            "and smoothly blends a 2-second glow over your active lighting — volume/brightness OSDs are ignored."
+        ),
+        "chk_notify_enable": "Enable Notification Flash",
+        "chk_notify_app_colors": "Auto-color by App (Discord, Telegram, Steam, Critical)",
+        "lbl_notify_default_color": "Default",
+        "lbl_notify_test": "Live Test Preview",
+        "btn_test_default": "Default",
+        "btn_test_critical": "Critical",
+        "msg_notify_on": "Desktop notification flash enabled.",
+        "msg_notify_off": "Desktop notification flash disabled.",
+        "msg_notify_test": "Previewing notification flash ({label})...",
     },
     "tr": {
         "nav_presets": "Kombinasyon",
@@ -214,6 +251,7 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "nav_ambilight": "Ekran",
         "nav_paint": "Boyama",
         "nav_hw": "Donanım",
+        "nav_notify": "Bildirim",
         "btn_reconnect": "Bağlan",
         "btn_reconnect_tip": "USB klavye arayüzlerini yeniden tara",
         "lbl_brightness": "Parlaklık",
@@ -297,6 +335,20 @@ UI_STRINGS: Dict[str, Dict[str, str]] = {
         "msg_anim_active": "Canlı animasyon: {label}",
         "msg_hw_active": "Donanım modu: {label}",
         "msg_reset_ok": "Klavye fabrika ayarlarına sıfırlandı.",
+        "lbl_notify_title": "Masaüstü Bildirim Işığı (D-Bus Katmanı)",
+        "lbl_notify_info": (
+            "Masaüstü bildirimlerini (Discord, Telegram, WhatsApp, Steam, Mail, Kritik uyarılar) pasif dinler "
+            "ve aktif animasyonun/temanın üstünde 2 saniyelik yumuşak parıltı oynatır — ses/parlaklık OSD'leri yok sayılır."
+        ),
+        "chk_notify_enable": "Bildirim Işığını Etkinleştir",
+        "chk_notify_app_colors": "Uygulamaya Göre Renk (Discord, Telegram, Steam, Kritik)",
+        "lbl_notify_default_color": "Varsayılan",
+        "lbl_notify_test": "Canlı Test Önizlemesi",
+        "btn_test_default": "Varsayılan",
+        "btn_test_critical": "Kritik",
+        "msg_notify_on": "Masaüstü bildirim ışığı etkinleştirildi.",
+        "msg_notify_off": "Masaüstü bildirim ışığı kapatıldı.",
+        "msg_notify_test": "Bildirim ışığı test ediliyor ({label})...",
     },
 }
 
@@ -376,6 +428,11 @@ EN_MODE_LABELS: Dict[str, str] = {
     "hw:almost-triggered": "Reactive Trigger",
     "hw:horse-running": "Horse Running",
     "hw:custom": "Onboard Flash Map",
+    # Notification flash styles
+    "notify:edge-pulse": "Edge Halo",
+    "notify:top-bar": "Top F-Row",
+    "notify:full-pulse": "Full Breath",
+    "notify:ripple": "Center Wave",
 }
 
 
